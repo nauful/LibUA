@@ -548,6 +548,9 @@ namespace LibUA
                     TLError(UAStatusCode);
                 }
 
+                // Before SessionRelease so the application still sees a valid session
+                DeleteAllSubscriptions();
+
                 if (config.Session != null)
                 {
                     app.SessionRelease(config.Session);
@@ -566,11 +569,6 @@ namespace LibUA
 
                 server.RemoveDispatcher(this);
 
-                //foreach (var cfg in monitorMap.Values)
-                //{
-                //	app.MonitorDispatcherRemove(cfg);
-                //}
-
                 logger?.Log(LogLevel.Information, "Ended connection from {endPoint}", sessionInfo.Endpoint);
             }
 
@@ -587,6 +585,22 @@ namespace LibUA
             virtual protected int Consume(MemoryBuffer recvBuf)
             {
                 return -1;
+            }
+
+            // Monitored items are registered in the application, which is
+            // shared by all connections, and would keep queueing data changes
+            // after the subscriptions that own them are gone
+            protected void DeleteAllSubscriptions()
+            {
+                foreach (var sub in subscriptionMap.Values)
+                {
+                    foreach (var mi in sub.MonitoredItems.Values)
+                    {
+                        app.MonitorRemove(config.Session, mi);
+                    }
+                }
+
+                subscriptionMap.Clear();
             }
 
             private void DrainReceiveBuffer()

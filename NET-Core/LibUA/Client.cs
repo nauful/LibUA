@@ -2119,6 +2119,11 @@ namespace LibUA
 
         public StatusCode CloseSession()
         {
+            return CloseSession(false);
+        }
+
+        public StatusCode CloseSession(bool deleteSubscriptions)
+        {
             RecvHandler recvHandler = null;
             try
             {
@@ -2140,7 +2145,6 @@ namespace LibUA
                 bool succeeded = true;
                 succeeded &= sendBuf.Encode(new NodeId(RequestCode.CloseSessionRequest));
                 succeeded &= sendBuf.Encode(reqHeader);
-                bool deleteSubscriptions = false;
                 succeeded &= sendBuf.Encode(deleteSubscriptions);
 
                 if (!succeeded)

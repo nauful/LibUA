@@ -20,8 +20,8 @@ namespace LibUA.Tests
     /// - Each test creates its own client via CreateConnectedClient()
     /// - DisposeClient() waits 1s after Disconnect() to allow the server's dispatcher
     ///   thread to fully exit and call RemoveDispatcher() before the next test connects
-    /// - Test 5 explicitly deletes subscriptions/monitored items before CloseSession
-    ///   to avoid orphaned entries in the server's global monitorMap
+    /// - Test 5 explicitly deletes subscriptions/monitored items before CloseSession,
+    ///   because CloseSession() keeps them on the server until the connection ends
     /// </summary>
     [Collection(nameof(IntegrationTestServerFixture))]
     public class IntegrationTests : IDisposable
@@ -391,12 +391,9 @@ namespace LibUA.Tests
         // TEST 5: Session lifecycle with subscription
         // ============================================================
         // Tests closing a session and reconnecting with a new session while keeping
-        // the TCP connection. The key is that subscriptions and monitored items are
-        // explicitly deleted BEFORE CloseSession, because the server's SessionRelease
-        // is empty and does not clean them up. Without this cleanup, orphaned items
-        // remain in the server's global monitorMap, causing MonitorNotifyDataChange
-        // to queue data into dead subscriptions on subsequent PlayRow calls, which
-        // corrupts the publish pipeline for later tests.
+        // the TCP connection. Subscriptions and monitored items are explicitly deleted
+        // BEFORE CloseSession, because CloseSession() sends deleteSubscriptions = false
+        // and the server then keeps them until the connection ends.
 
         [Fact]
         public void SessionLifecycleWithSubscription_Succeeds()
@@ -417,9 +414,8 @@ namespace LibUA.Tests
                         new MonitoringParameters(monitorIds[0], 0, null, 100, false)),
                 ], out _);
 
-                // CRITICAL: Delete monitored items AND subscription BEFORE closing the session.
-                // The server's SessionRelease() is empty and does not clean up subscriptions.
-                // The MonitorRemove cleanup code in Server.cs is commented out.
+                // Delete monitored items AND subscription BEFORE closing the session,
+                // otherwise they stay attached to this connection for the new session.
                 client.DeleteMonitoredItems(subscrId, monitorIds, out _);
                 client.DeleteSubscription([subscrId], out _);
 
