@@ -78,13 +78,32 @@ namespace LibUA
 
                 listenerThread?.Join();
 
-                while (dispatchers.Count > 0)
+                // Dispatcher threads remove themselves concurrently: close a snapshot
+                NetDispatcherBase[] toClose;
+                Monitor.Enter(dispatchersLock);
+                try
                 {
-                    var disp = dispatchers[0];
+                    toClose = dispatchers.ToArray();
+                }
+                finally
+                {
+                    Monitor.Exit(dispatchersLock);
+                }
+
+                foreach (var disp in toClose)
+                {
                     disp.Close();
                 }
 
-                dispatchers.Clear();
+                Monitor.Enter(dispatchersLock);
+                try
+                {
+                    dispatchers.Clear();
+                }
+                finally
+                {
+                    Monitor.Exit(dispatchersLock);
+                }
             }
 
             protected static void ListenerThreadTarget(object args)
@@ -341,8 +360,9 @@ namespace LibUA
                     {
                         socket.Send(respBuf.Buffer, respBuf.Position, SocketFlags.None);
                     }
-                    catch (SocketException ex)
+                    catch (Exception ex)
                     {
+                        // Disconnected, or socket already disposed by Close()
                         logger?.Log(LogLevel.Error, "Socket error {statusCode} for TL error 0x{errorCode:X}", statusCode, ex.Message);
                     }
                 }
@@ -359,6 +379,24 @@ namespace LibUA
 
                 logger?.Log(LogLevel.Information, "Accepted connection from {endPoint}", sessionInfo.Endpoint);
 
+                try
+                {
+                    ServeConnection(sessionInfo);
+                }
+                catch (Exception ex)
+                {
+                    // Application callbacks run on this thread: an exception
+                    // must close this connection, not end the process
+                    logger?.Log(LogLevel.Error, ex, "Error serving connection from {endPoint}", sessionInfo.Endpoint);
+                }
+                finally
+                {
+                    EndConnection(sessionInfo);
+                }
+            }
+
+            private void ServeConnection(Application.SessionCreationInfo sessionInfo)
+            {
                 config = new SLChannel
                 {
                     Endpoint = socket.RemoteEndPoint as IPEndPoint,
@@ -547,10 +585,21 @@ namespace LibUA
                 {
                     TLError(UAStatusCode);
                 }
+            }
 
-                if (config.Session != null)
+            private void EndConnection(Application.SessionCreationInfo sessionInfo)
+            {
+                // config is null when SessionCreate threw
+                if (config?.Session != null)
                 {
-                    app.SessionRelease(config.Session);
+                    try
+                    {
+                        app.SessionRelease(config.Session);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger?.Log(LogLevel.Error, ex, "Error releasing session for {endPoint}", sessionInfo.Endpoint);
+                    }
                 }
 
                 try
@@ -631,7 +680,12 @@ namespace LibUA
                         {
                         }
 
-                        thread.Join();
+                        // A thread blocked in an application callback cannot be
+                        // interrupted: stop waiting so Close() cannot hang
+                        if (!thread.Join(CloseJoinTimeoutMs))
+                        {
+                            logger?.Log(LogLevel.Warning, "Dispatcher for {endPoint} did not exit after close", config?.Endpoint);
+                        }
                     }
 
                     thread = null;
