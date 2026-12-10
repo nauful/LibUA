@@ -60,6 +60,9 @@ namespace LibUA
 
             public delegate bool MonitoringFilterHandler(MonitoringFilter filter);
 
+            // StatusCode InfoType DataValue (bit 10) with the Overflow InfoBit (bit 7)
+            private const uint StatusCodeOverflowBits = 0x480;
+
             protected ConcurrentDictionary<NodeId, Node> AddressSpaceTable;
             private HashSet<NodeId> internalAddressSpaceNodes;
             private Dictionary<NodeId, object> internalAddressSpaceValues;
@@ -159,14 +162,7 @@ namespace LibUA
                                 continue;
                             }
 
-                            if (mi.QueueData.Count >= mi.QueueSize)
-                            {
-                                mi.QueueOverflowed = true;
-                            }
-                            else
-                            {
-                                mi.QueueData.Enqueue(dv);
-                            }
+                            EnqueueDataValue(mi, dv);
 
                             if (mi.ParentSubscription.ChangeNotification == Subscription.ChangeNotificationType.None)
                             {
@@ -178,6 +174,58 @@ namespace LibUA
                 finally
                 {
                     monitorMapRW.ExitReadLock();
+                }
+            }
+
+            /// <summary>
+            /// Queue a data change, applying the queue overflow handling of
+            /// https://reference.opcfoundation.org/Core/Part4/docs/5.12.1.5
+            /// </summary>
+            private static void EnqueueDataValue(MonitoredItem mi, DataValue dv)
+            {
+                lock (mi.QueueDataSyncRoot)
+                {
+                    // Read once, ModifyMonitoredItems can change it concurrently
+                    int queueSize = Math.Max(1, mi.QueueSize);
+                    if (mi.QueueData.Count < queueSize)
+                    {
+                        mi.QueueData.Enqueue(dv);
+                        return;
+                    }
+
+                    mi.QueueOverflowed = true;
+
+                    var values = new List<DataValue>(mi.QueueData);
+                    int staleCount = values.Count;
+
+                    bool discardOldest = mi.Parameters?.DiscardOldest ?? true;
+                    int discardCount = staleCount - queueSize + 1;
+                    values.RemoveRange(discardOldest ? 0 : staleCount - discardCount, discardCount);
+                    values.Add(dv);
+
+                    // No overflow is reported for a queue of one. Otherwise flag the value
+                    // after the gap on a copy, as the same DataValue can be queued for
+                    // other monitored items.
+                    if (queueSize > 1)
+                    {
+                        int overflowIndex = discardOldest ? 0 : values.Count - 1;
+                        var overflowed = values[overflowIndex];
+                        values[overflowIndex] = new DataValue(overflowed.Value,
+                            (overflowed.StatusCode ?? (uint)StatusCode.Good) | StatusCodeOverflowBits,
+                            overflowed.SourceTimestamp, overflowed.ServerTimestamp);
+                    }
+
+                    // ConcurrentQueue only removes its head. Queue the new contents before
+                    // removing the stale ones so a publish never sees the queue empty.
+                    foreach (var value in values)
+                    {
+                        mi.QueueData.Enqueue(value);
+                    }
+
+                    for (int i = 0; i < staleCount; i++)
+                    {
+                        mi.QueueData.TryDequeue(out _);
+                    }
                 }
             }
 
