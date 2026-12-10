@@ -2392,7 +2392,7 @@ namespace LibUA
                     var dv = new DataValue[numValues];
                     for (uint j = 0; j < numValues; j++)
                     {
-                        if (!recvBuf.Decode(out dv[i])) { return ErrorParseFail; }
+                        if (!recvBuf.Decode(out dv[j])) { return ErrorParseFail; }
                     }
 
                     try
