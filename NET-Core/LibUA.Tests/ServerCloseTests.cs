@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -67,43 +68,55 @@ namespace LibUA.Tests
         }
 
         [Fact]
-        public void Stop_DuringSlowRequest_DoesNotCrash()
+        public async Task Stop_DuringSlowRequests_DoesNotCrashOrWaitPerClient()
         {
+            const int clientCount = 2;
             int port = ReserveFreePort();
-            var app = new BlockingRequestApplication();
+            var app = new BlockingRequestApplication(clientCount);
             var master = new Master(app, port, 10, 30, 100, NullLogger.Instance);
             master.Start();
 
-            using var client = new Client(IPAddress.Loopback.ToString(), port, 60);
-            Assert.Equal(StatusCode.Good, client.Connect());
-            Assert.Equal(StatusCode.Good, client.OpenSecureChannel(MessageSecurityMode.None, SecurityPolicy.None, null));
-
-            var request = Task.Run(() => client.GetEndpoints(out _, ["en"]));
-            Assert.True(app.RequestEntered.Wait(TimeSpan.FromSeconds(10)),
-                "Request did not reach the application");
-
+            var clients = new List<Client>();
+            var requests = new List<Task>();
             try
             {
-                // Close() cannot interrupt the blocked handler: it disposes the
-                // socket and stops waiting instead of hanging
-                var stopTask = Task.Run(master.Stop);
-                Assert.True(stopTask.Wait(TimeSpan.FromSeconds(30)),
+                for (int i = 0; i < clientCount; i++)
+                {
+                    var client = new Client(IPAddress.Loopback.ToString(), port, 60);
+                    clients.Add(client);
+                    Assert.Equal(StatusCode.Good, client.Connect());
+                    Assert.Equal(StatusCode.Good, client.OpenSecureChannel(MessageSecurityMode.None, SecurityPolicy.None, null));
+                    requests.Add(Task.Run(() => client.GetEndpoints(out _, ["en"])));
+                }
+
+                Assert.True(app.RequestsEntered.Wait(TimeSpan.FromSeconds(10)),
+                    "Requests did not reach the application");
+
+                // Close() cannot interrupt the blocked handlers: it disposes the
+                // sockets and stops waiting instead of hanging. A blocked dispatcher
+                // costs about 10.4 s. The dispatchers are closed together, so the
+                // total stays near that instead of growing per client
+                var stopwatch = Stopwatch.StartNew();
+                await AssertCompletesAsync(Task.Run(master.Stop), TimeSpan.FromSeconds(30),
                     "Master.Stop() did not return in bounded time");
-                Assert.True(request.Wait(TimeSpan.FromSeconds(10)),
-                    "Server did not close the connection");
+                Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(15),
+                    $"Master.Stop() took {stopwatch.Elapsed.TotalSeconds:F1} s");
+                await AssertCompletesAsync(Task.WhenAll(requests), TimeSpan.FromSeconds(10),
+                    "Server did not close the connections");
             }
             finally
             {
-                // The handler resumes and sends its response on the disposed socket
-                app.ReleaseRequest.Set();
+                // The handlers resume and send their responses on the disposed sockets
+                app.ReleaseRequests.Set();
+                clients.ForEach(c => c.Dispose());
             }
 
-            Assert.True(app.SessionReleased.Wait(TimeSpan.FromSeconds(10)),
+            Assert.True(app.SessionsReleased.Wait(TimeSpan.FromSeconds(10)),
                 "Dispatcher teardown did not run");
         }
 
         [Fact]
-        public void SessionCreate_Throws_DoesNotCrashServer()
+        public async Task SessionCreate_Throws_DoesNotCrashServer()
         {
             int port = ReserveFreePort();
             var master = new Master(new ThrowingSessionApplication(), port, 10, 30, 100, NullLogger.Instance);
@@ -116,9 +129,47 @@ namespace LibUA.Tests
             // The dispatcher logs the exception and closes the connection
             Assert.Equal(0, client.Receive(new byte[16]));
 
-            var stopTask = Task.Run(master.Stop);
-            Assert.True(stopTask.Wait(TimeSpan.FromSeconds(30)),
+            await AssertCompletesAsync(Task.Run(master.Stop), TimeSpan.FromSeconds(30),
                 "Master.Stop() did not return in bounded time");
+        }
+
+        [Fact]
+        public async Task Stop_WhenClientSlotIsFreedDuringStop_DoesNotCrash()
+        {
+            // The slot must be freed in a window of up to 100 ms: repeat to make that likely
+            for (int i = 0; i < 10; i++)
+            {
+                int port = ReserveFreePort();
+                var app = new SlowReleaseApplication();
+
+                // With its only client slot taken, the listener thread polls for a free one
+                var master = new Master(app, port, 10, 30, 1, NullLogger.Instance);
+                master.Start();
+
+                using (var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+                {
+                    client.Connect(IPAddress.Loopback, port);
+                }
+
+                // The dispatcher of the closed connection keeps the slot until SessionRelease returns
+                Assert.True(app.ReleaseEntered.Wait(TimeSpan.FromSeconds(10)),
+                    "The server did not end the connection");
+
+                // Free the slot once Stop() has started: the listener thread must not
+                // accept on the socket Stop() disposes
+                var stopTask = Task.Run(master.Stop);
+                await Task.Delay(20);
+                app.AllowRelease.Set();
+
+                await AssertCompletesAsync(stopTask, TimeSpan.FromSeconds(30),
+                    "Master.Stop() did not return in bounded time");
+            }
+        }
+
+        private static async Task AssertCompletesAsync(Task task, TimeSpan timeout, string message)
+        {
+            Assert.True(await Task.WhenAny(task, Task.Delay(timeout)) == task, message);
+            await task;
         }
 
         private static int ReserveFreePort()
@@ -132,15 +183,18 @@ namespace LibUA.Tests
 
         private sealed class BlockingRequestApplication : Application
         {
-            public readonly ManualResetEventSlim RequestEntered = new(false);
-            public readonly ManualResetEventSlim ReleaseRequest = new(false);
-            public readonly ManualResetEventSlim SessionReleased = new(false);
+            public readonly CountdownEvent RequestsEntered;
+            public readonly ManualResetEventSlim ReleaseRequests = new(false);
+            public readonly CountdownEvent SessionsReleased;
 
             private readonly RSA privateKey = RSA.Create(2048);
             private readonly X509Certificate2 certificate;
 
-            public BlockingRequestApplication()
+            public BlockingRequestApplication(int clientCount)
             {
+                RequestsEntered = new CountdownEvent(clientCount);
+                SessionsReleased = new CountdownEvent(clientCount);
+
                 // The server requires a certificate to open any secure channel,
                 // including one with security policy None
                 certificate = new CertificateRequest("CN=ServerCloseTests", privateKey,
@@ -166,17 +220,37 @@ namespace LibUA.Tests
 
             public override void SessionRelease(object session)
             {
-                SessionReleased.Set();
+                SessionsReleased.Signal();
             }
 
             public override IList<EndpointDescription> GetEndpointDescriptions(string endpointUrlHint)
             {
-                RequestEntered.Set();
+                RequestsEntered.Signal();
 
                 // Bounded so a failed test cannot leave the dispatcher blocked
-                ReleaseRequest.Wait(TimeSpan.FromSeconds(60));
+                ReleaseRequests.Wait(TimeSpan.FromSeconds(60));
 
                 return base.GetEndpointDescriptions(endpointUrlHint);
+            }
+        }
+
+        private sealed class SlowReleaseApplication : Application
+        {
+            public readonly ManualResetEventSlim ReleaseEntered = new(false);
+            public readonly ManualResetEventSlim AllowRelease = new(false);
+
+            // SessionRelease is only called for a non-null session
+            public override object SessionCreate(SessionCreationInfo sessionInfo)
+            {
+                return new object();
+            }
+
+            public override void SessionRelease(object session)
+            {
+                ReleaseEntered.Set();
+
+                // Bounded so a failed test cannot leave the dispatcher blocked
+                AllowRelease.Wait(TimeSpan.FromSeconds(30));
             }
         }
 
