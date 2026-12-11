@@ -46,7 +46,7 @@ namespace LibUA.Tests
         /// Create a fully connected NotifyingTestClient with session activated (anonymous).
         /// Each call returns a completely independent client instance.
         /// </summary>
-        private NotifyingTestClient CreateConnectedClient()
+        private NotifyingTestClient CreateConnectedClient(int requestedSessionTimeout = 120)
         {
             var client = new NotifyingTestClient(
                 IntegrationTestServerFixture.HostName,
@@ -61,7 +61,7 @@ namespace LibUA.Tests
                 new LocalizedText("en-US", "QuantenSystems integration test client"), ApplicationType.Client,
                 null, null, null);
 
-            client.CreateSession(appDesc, "urn:DemoApplication", requestedSessionTimeout: 120);
+            client.CreateSession(appDesc, "urn:DemoApplication", requestedSessionTimeout);
             client.ActivateSession(new UserIdentityAnonymousToken("0"), ["en"]);
 
             return client;
@@ -609,6 +609,83 @@ namespace LibUA.Tests
             Assert.True(passed,
                 "DeleteMonitoredItemsStopsNotifications test failed after 3 retries with fresh clients. " +
                 "Check console output for per-attempt diagnostic messages.");
+        }
+
+        // ============================================================
+        // TEST 8: Queue overflow while publishing
+        // ============================================================
+        // Values are notified into a queue of 4 much faster than the dispatcher
+        // thread publishes them. A full queue drops values, but each gap must be
+        // reported by the Overflow InfoBit on the value after it, and the newest
+        // value is never dropped. These hold for any interleaving, so there is no retry.
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void QueueOverflowWhilePublishing_ReportsEveryGap(bool discardOldest)
+        {
+            // Not notified by PlayRow
+            var nodeId = new NodeId(2, 1001);
+            const uint monitorId = 1;
+
+            NotifyingTestClient? client = null;
+            try
+            {
+                // This client renews its token at 70% of the session timeout. A renewal, or a
+                // publishing interval of 0, makes the server answer a publish at once, and an
+                // answer that arrives while the client is still sending can stop its publish loop
+                client = CreateConnectedClient(requestedSessionTimeout: 60000);
+                Assert.Equal(StatusCode.Good, client.CreateSubscription(20, 1000, true, 0, out uint subscrId));
+                client.CreateMonitoredItems(subscrId, TimestampsToReturn.Both,
+                [
+                    new MonitoredItemCreateRequest(
+                        new ReadValueId(nodeId, NodeAttribute.Value, null, new QualifiedName()),
+                        MonitoringMode.Reporting,
+                        new MonitoringParameters(monitorId, 0, null, 4, discardOldest)),
+                ], out MonitoredItemCreateResult[] createResults);
+                Assert.Equal(StatusCode.Good, createResults[0].StatusCode);
+
+                // Notify until about ten publishes of 4 values are received, so notifies overlap them
+                int lastValue = 0;
+                var notifyDeadline = DateTime.UtcNow.AddSeconds(10);
+                while (client.TotalDataChangeValuesReceived < 40 && DateTime.UtcNow < notifyDeadline)
+                {
+                    for (int i = 0; i < 100; i++)
+                    {
+                        serverFixture.MonitorNotifyDataChange(nodeId, new DataValue(++lastValue, StatusCode.Good, DateTime.Now));
+                    }
+                }
+
+                var received = client.DataChangeNotificationsSnapshot;
+                var receiveDeadline = DateTime.UtcNow.AddSeconds(5);
+                while (!received.Any(n => (int)n.Value.Value == lastValue) && DateTime.UtcNow < receiveDeadline)
+                {
+                    Thread.Sleep(50);
+                    received = client.DataChangeNotificationsSnapshot;
+                }
+
+                Assert.True(received.Any(n => (int)n.Value.Value == lastValue),
+                    $"Newest value {lastValue} was not published, {received.Count} values received");
+
+                int previous = 0;
+                foreach (var dv in received.Select(n => n.Value))
+                {
+                    int value = (int)dv.Value;
+                    Assert.True(value > previous, $"Value {value} published after {previous}");
+
+                    bool gap = value > previous + 1;
+                    Assert.True(gap == MonitorQueueTests.HasOverflowBit(dv),
+                        $"Value {value} published after {previous} with overflow bit {MonitorQueueTests.HasOverflowBit(dv)}");
+                    previous = value;
+                }
+
+                client.DeleteMonitoredItems(subscrId, [monitorId], out _);
+                client.DeleteSubscription([subscrId], out _);
+            }
+            finally
+            {
+                DisposeClient(client);
+            }
         }
     }
 }

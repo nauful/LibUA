@@ -51,6 +51,24 @@ namespace LibUA.Tests
             Assert.Equal(new[] { false, false, true }, mi.QueueData.Select(HasOverflowBit));
         }
 
+        [Theory]
+        [InlineData(true, 3, new[] { 4, 5, 6 }, new[] { true, false, false })]
+        [InlineData(false, 3, new[] { 1, 2, 6 }, new[] { false, false, true })]
+        [InlineData(true, 1, new[] { 6 }, new[] { false })]
+        [InlineData(false, 1, new[] { 6 }, new[] { false })]
+        public void ShrunkQueue_DiscardsDownToNewSize(bool discardOldest, int newQueueSize, int[] expectedValues, bool[] expectedOverflow)
+        {
+            var mi = AddMonitoredItem(5, discardOldest);
+            NotifyValues(1, 2, 3, 4, 5);
+
+            // ModifyMonitoredItems only sets the new size, the queue is trimmed by the next value
+            mi.QueueSize = newQueueSize;
+            NotifyValues(6);
+
+            Assert.Equal(expectedValues, mi.QueueData.Select(dv => (int)dv.Value));
+            Assert.Equal(expectedOverflow, mi.QueueData.Select(HasOverflowBit));
+        }
+
         [Fact]
         public void Overflow_DoesNotChangeNotifiedDataValues()
         {
@@ -88,7 +106,7 @@ namespace LibUA.Tests
             return notified;
         }
 
-        private static bool HasOverflowBit(DataValue dv)
+        internal static bool HasOverflowBit(DataValue dv)
         {
             uint statusCode = dv.StatusCode ?? (uint)StatusCode.Good;
 
