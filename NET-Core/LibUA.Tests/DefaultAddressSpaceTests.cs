@@ -42,7 +42,13 @@ namespace LibUA.Tests
             var dump = Dump(app.Table);
             var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dump)));
 
-            Assert.Equal(ExpectedDumpHash, hash);
+            if (hash != ExpectedDumpHash)
+            {
+                // Keep the dump so it can be diffed against one from a known good build
+                var dumpPath = Path.Combine(Path.GetTempPath(), $"LibUA-DefaultAddressSpace-{hash}.txt");
+                File.WriteAllText(dumpPath, dump);
+                Assert.Fail($"Dump hash {hash} differs from {ExpectedDumpHash}, dump written to {dumpPath}");
+            }
         }
 
         // One line per node sorted by NodeId, then its references in list
