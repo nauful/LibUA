@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using LibUA.Core;
@@ -138,6 +139,41 @@ namespace LibUA.Tests
             }
         }
 
+        [Fact]
+        public void CloseSession_RejectsPendingPublishRequests()
+        {
+            var app = new CountingApplication();
+            int port = ReserveFreePort();
+            var master = new Master(app, port, 10, 30, 100, NullLogger.Instance);
+            master.Start();
+
+            try
+            {
+                using var client = CreateConnectedClient(port);
+
+                // Publishing disabled keeps the request pending: the server
+                // has nothing to publish and cannot answer it yet
+                Assert.Equal(StatusCode.Good,
+                    client.CreateSubscription(1000, 0, false, 0, out _));
+                var pending = PendingPublishHandles(client);
+                Assert.NotEmpty(pending);
+                uint rejectedHandle = pending.Max();
+
+                Assert.Equal(StatusCode.Good, client.CloseSession(deleteSubscriptions: true));
+
+                // Rejection clears the old handle; the client then issues a
+                // fresh PublishRequest, so a newer handle must appear
+                Assert.True(SpinWait.SpinUntil(
+                        () => PendingPublishHandles(client).Any(handle => handle > rejectedHandle),
+                        SessionReleaseTimeoutMs),
+                    "The server did not reject the pending PublishRequest");
+            }
+            finally
+            {
+                master.Stop();
+            }
+        }
+
         private static TestClient CreateConnectedClient(int port)
         {
             var client = new TestClient(IPAddress.Loopback.ToString(), port, ClientTimeoutSeconds);
@@ -170,6 +206,24 @@ namespace LibUA.Tests
             Assert.Equal(StatusCode.Good, client.CreateMonitoredItems(subscriptionId, TimestampsToReturn.Both,
                 requests, out MonitoredItemCreateResult[] results));
             Assert.All(results, result => Assert.Equal(StatusCode.Good, result.StatusCode));
+        }
+
+        // TestClient offers no public way to observe publish requests; the
+        // server answering them with BadNoSubscription removes the handle
+        private static uint[] PendingPublishHandles(Client client)
+        {
+            var field = typeof(Client).GetField("publishReqs", BindingFlags.Instance | BindingFlags.NonPublic);
+            var requests = (HashSet<uint>)field!.GetValue(client)!;
+
+            try
+            {
+                return requests.ToArray();
+            }
+            catch (InvalidOperationException)
+            {
+                // The receive thread mutated the set while copying; retry
+                return [];
+            }
         }
 
         private static int ReserveFreePort()

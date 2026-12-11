@@ -1123,6 +1123,7 @@ namespace LibUA
                 if (deleteSubscriptions)
                 {
                     DeleteAllSubscriptions();
+                    RejectPendingPublishes();
                 }
 
                 using var respBuf = new MemoryBuffer(maximumMessageSize);
@@ -1137,6 +1138,47 @@ namespace LibUA
                 logger?.Log(LogLevel.Information, "{LoggerID}: Client sent CloseSessionRequest, deleteSubscriptions = {deleteSubscriptions}", LoggerID(), deleteSubscriptions);
                 //return ErrorClosed;
                 return (int)messageSize;
+            }
+
+            // Pending Publish requests would otherwise wait forever for a
+            // subscription that no longer exists. Part 4 5.6.4 requires a
+            // PublishResponse with BadNoSubscription for each of them.
+            private void RejectPendingPublishes()
+            {
+                lock (pendingAcksLock)
+                {
+                    pendingSubscriptionAcknowledgements.Clear();
+                }
+
+                while (pendingNotificationRequests.Count > 0)
+                {
+                    var req = pendingNotificationRequests.Dequeue();
+                    req.Timestamp = DateTime.Now;
+
+                    using var respBuf = new MemoryBuffer(maximumMessageSize);
+                    bool succeeded = DispatchMessage_WriteHeader(config, respBuf,
+                        (uint)RequestCode.PublishResponse, req, (uint)StatusCode.BadNoSubscription);
+
+                    // Empty PublishResponse body: no subscription, no sequence
+                    // numbers, no notification data, no acknowledgements
+                    succeeded &= respBuf.Encode((UInt32)0);  // SubscriptionId
+                    succeeded &= respBuf.Encode((UInt32)0);  // AvailableSequenceNumbers
+                    succeeded &= respBuf.Encode(false);      // MoreNotifications
+                    succeeded &= respBuf.Encode((UInt32)0);  // SequenceNumber
+                    succeeded &= respBuf.Encode((Int64)0);   // PublishTime
+                    succeeded &= respBuf.Encode((UInt32)0);  // NotificationData
+                    succeeded &= respBuf.Encode((UInt32)0);  // Results
+                    succeeded &= respBuf.Encode((UInt32)0);  // DiagnosticInfos
+
+                    if (!succeeded)
+                    {
+                        logger?.Log(LogLevel.Error,
+                            "{LoggerID}: Failed to reject a pending publish request", LoggerID());
+                        return;
+                    }
+
+                    DispatchMessage_SecureAndSend(config, respBuf);
+                }
             }
 
             /// <summary>
