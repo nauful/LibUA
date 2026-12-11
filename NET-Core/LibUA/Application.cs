@@ -134,6 +134,10 @@ namespace LibUA
                     if (monitorMap.TryGetValue(key, out List<MonitoredItem> mis))
                     {
                         mis.Remove(mi);
+                        if (mis.Count == 0)
+                        {
+                            monitorMap.Remove(key);
+                        }
                     }
                 }
                 finally

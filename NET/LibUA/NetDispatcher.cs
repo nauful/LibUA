@@ -1092,6 +1092,11 @@ namespace LibUA
             {
                 if (!recvBuf.Decode(out bool deleteSubscriptions)) { return ErrorParseFail; }
 
+                if (deleteSubscriptions)
+                {
+                    DeleteAllSubscriptions();
+                }
+
                 var respBuf = new MemoryBuffer(maximumMessageSize);
                 bool succeeded = DispatchMessage_WriteHeader(config, respBuf,
                     (uint)RequestCode.CloseSessionResponse, reqHeader, (uint)StatusCode.Good);
