@@ -548,8 +548,16 @@ namespace LibUA
                     TLError(UAStatusCode);
                 }
 
-                // Before SessionRelease so the application still sees a valid session
-                DeleteAllSubscriptions();
+                // Before SessionRelease so the application still sees a valid session.
+                // MonitorRemove can be overridden: an exception must not skip the teardown
+                try
+                {
+                    DeleteAllSubscriptions();
+                }
+                catch (Exception ex)
+                {
+                    logger?.Log(LogLevel.Error, ex, "Error removing monitored items for {endPoint}", sessionInfo.Endpoint);
+                }
 
                 if (config.Session != null)
                 {
@@ -590,7 +598,7 @@ namespace LibUA
             // Monitored items are registered in the application, which is
             // shared by all connections, and would keep queueing data changes
             // after the subscriptions that own them are gone
-            protected void DeleteAllSubscriptions()
+            private protected void DeleteAllSubscriptions()
             {
                 foreach (var sub in subscriptionMap.Values)
                 {

@@ -81,6 +81,37 @@ namespace LibUA.Tests
             }
         }
 
+        [Fact]
+        public void Disconnect_WhenMonitorRemoveThrows_StillReleasesSession()
+        {
+            var app = new CountingApplication { ThrowOnMonitorRemove = true };
+            int port = ReserveFreePort();
+            var master = new Master(app, port, 10, 30, 100, NullLogger.Instance);
+            master.Start();
+
+            try
+            {
+                using (var client = CreateConnectedClient(port))
+                {
+                    CreateSubscriptionWithMonitoredItems(client);
+                    client.Disconnect();
+                }
+
+                // An exception escaping the dispatcher thread would end the test host here
+                Assert.True(app.SessionReleased.Wait(SessionReleaseTimeoutMs),
+                    "The server did not release the session after MonitorRemove threw");
+                Assert.True(app.RemoveCountAtSessionRelease > 0,
+                    "The connection teardown did not remove the monitored items");
+
+                // The server still accepts and serves new connections
+                using var nextClient = CreateConnectedClient(port);
+            }
+            finally
+            {
+                master.Stop();
+            }
+        }
+
         private static TestClient CreateConnectedClient(int port)
         {
             var client = new TestClient(IPAddress.Loopback.ToString(), port, ClientTimeoutSeconds);
@@ -144,6 +175,8 @@ namespace LibUA.Tests
 
             public int RemoveCountAtSessionRelease { get; private set; } = -1;
 
+            public bool ThrowOnMonitorRemove { get; init; }
+
             public ManualResetEventSlim SessionReleased { get; } = new(false);
 
             // The server needs a certificate and key even without security
@@ -169,8 +202,13 @@ namespace LibUA.Tests
 
             public override void MonitorRemove(object session, MonitoredItem mi)
             {
-                base.MonitorRemove(session, mi);
                 Interlocked.Increment(ref removeCount);
+                if (ThrowOnMonitorRemove)
+                {
+                    throw new InvalidOperationException("MonitorRemove failed in the application");
+                }
+
+                base.MonitorRemove(session, mi);
             }
 
             public override void SessionRelease(object session)
