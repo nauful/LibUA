@@ -662,6 +662,8 @@ namespace LibUA.Tests
 
                 Assert.True(received.Any(n => (int)n.Value.Value == lastValue),
                     $"Newest value {lastValue} was not published, {received.Count} values received");
+                Assert.True(received.Any(n => MonitorQueueTests.HasOverflowBit(n.Value)),
+                    "No value carried the overflow bit, the queue never overflowed");
 
                 int previous = 0;
                 foreach (var dv in received.Select(n => n.Value))

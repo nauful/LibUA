@@ -3350,9 +3350,16 @@ namespace LibUA
                         continue;
                     }
 
-                    mi.QueueSize = Math.Max(1, Math.Min(MonitoredItem.MaxQueueSize, (int)modifyRequests[i].Parameters.QueueSize));
-                    mi.Parameters = modifyRequests[i].Parameters;
-                    modifyResults[i] = new MonitoredItemModifyResult(StatusCode.Good, -1, (uint)mi.QueueSize, null);
+                    int queueSize = Math.Max(1, Math.Min(MonitoredItem.MaxQueueSize, (int)modifyRequests[i].Parameters.QueueSize));
+                    lock (mi.QueueDataSyncRoot)
+                    {
+                        // Apply size and policy together so a notification sees a consistent pair
+                        mi.Parameters = modifyRequests[i].Parameters;
+                        mi.QueueSize = queueSize;
+                    }
+
+                    app.TrimMonitoredItemQueue(mi);
+                    modifyResults[i] = new MonitoredItemModifyResult(StatusCode.Good, -1, (uint)queueSize, null);
                 }
 
                 var respBuf = new MemoryBuffer(maximumMessageSize);

@@ -3456,6 +3456,7 @@ namespace LibUA
                     }
 
                     MonitoredItem mi;
+                    int queueSize;
                     lock (sub.MonitoredItemsSyncRoot)
                     {
                         if (!sub.MonitoredItems.TryGetValue(modifyRequests[i].MonitoredItemId, out mi))
@@ -3464,10 +3465,17 @@ namespace LibUA
                             continue;
                         }
 
-                        mi.QueueSize = Math.Max(1, Math.Min(MonitoredItem.MaxQueueSize, (int)modifyRequests[i].Parameters.QueueSize));
-                        mi.Parameters = modifyRequests[i].Parameters;
+                        queueSize = Math.Max(1, Math.Min(MonitoredItem.MaxQueueSize, (int)modifyRequests[i].Parameters.QueueSize));
+                        lock (mi.QueueDataSyncRoot)
+                        {
+                            // Apply size and policy together so a notification sees a consistent pair
+                            mi.Parameters = modifyRequests[i].Parameters;
+                            mi.QueueSize = queueSize;
+                        }
                     }
-                    modifyResults[i] = new MonitoredItemModifyResult(StatusCode.Good, -1, (uint)mi.QueueSize, null);
+
+                    app.TrimMonitoredItemQueue(mi);
+                    modifyResults[i] = new MonitoredItemModifyResult(StatusCode.Good, -1, (uint)queueSize, null);
                 }
 
                 using var respBuf = new MemoryBuffer(maximumMessageSize);

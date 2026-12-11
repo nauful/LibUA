@@ -1,3 +1,4 @@
+using System.Reflection;
 using LibUA.Core;
 using LibUA.Server;
 
@@ -11,6 +12,9 @@ namespace LibUA.Tests
     /// </summary>
     public class MonitorQueueTests
     {
+        // InfoType DataValue (bit 10) with the Overflow InfoBit (bit 7)
+        private const uint OverflowBits = 0x480;
+
         private static readonly NodeId MonitoredNode = new(UAConst.Server_ServerStatus_CurrentTime);
 
         private readonly Application app = new();
@@ -61,12 +65,49 @@ namespace LibUA.Tests
             var mi = AddMonitoredItem(5, discardOldest);
             NotifyValues(1, 2, 3, 4, 5);
 
-            // ModifyMonitoredItems only sets the new size, the queue is trimmed by the next value
+            // ModifyMonitoredItems trims immediately, the next value then overflows normally
             mi.QueueSize = newQueueSize;
+            TrimQueue(mi);
             NotifyValues(6);
 
             Assert.Equal(expectedValues, mi.QueueData.Select(dv => (int)dv.Value));
             Assert.Equal(expectedOverflow, mi.QueueData.Select(HasOverflowBit));
+        }
+
+        [Theory]
+        [InlineData(true, 3, new[] { 3, 4, 5 })]
+        [InlineData(false, 3, new[] { 1, 2, 3 })]
+        [InlineData(true, 1, new[] { 5 })]
+        [InlineData(false, 1, new[] { 5 })]
+        public void ShrunkQueue_TrimsImmediately(bool discardOldest, int newQueueSize, int[] expectedValues)
+        {
+            var mi = AddMonitoredItem(5, discardOldest);
+            NotifyValues(1, 2, 3, 4, 5);
+
+            mi.QueueSize = newQueueSize;
+            TrimQueue(mi);
+
+            Assert.Equal(expectedValues, mi.QueueData.Select(dv => (int)dv.Value));
+        }
+
+        [Fact]
+        public void Overflow_PreservesSeverityAndTimestamps()
+        {
+            var mi = AddMonitoredItem(2, discardOldest: false);
+            NotifyValues(1, 2);
+
+            var source = DateTime.UtcNow.AddMinutes(-2);
+            var server = DateTime.UtcNow.AddMinutes(-1);
+            var incoming = new DataValue(3, StatusCode.UncertainGeneric, source, server);
+
+            app.MonitorNotifyDataChange(MonitoredNode, incoming);
+
+            var flagged = mi.QueueData.Last();
+            Assert.Equal(3, flagged.Value);
+            Assert.Equal((uint)StatusCode.UncertainGeneric | OverflowBits, flagged.StatusCode);
+            Assert.Equal(source, flagged.SourceTimestamp);
+            Assert.Equal(server, flagged.ServerTimestamp);
+            Assert.Equal((uint)StatusCode.UncertainGeneric, incoming.StatusCode);
         }
 
         [Fact]
@@ -106,12 +147,17 @@ namespace LibUA.Tests
             return notified;
         }
 
+        private void TrimQueue(MonitoredItem mi)
+        {
+            var method = typeof(Application).GetMethod("TrimMonitoredItemQueue",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            method!.Invoke(app, [mi]);
+        }
+
         internal static bool HasOverflowBit(DataValue dv)
         {
             uint statusCode = dv.StatusCode ?? (uint)StatusCode.Good;
-
-            // InfoType (bits 10-11) is DataValue and the Overflow InfoBit (bit 7) is set
-            return (statusCode & 0xC00) == 0x400 && (statusCode & 0x80) != 0;
+            return (statusCode & OverflowBits) == OverflowBits;
         }
     }
 }

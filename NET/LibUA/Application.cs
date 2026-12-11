@@ -242,6 +242,39 @@ namespace LibUA
                 }
             }
 
+            // ModifyMonitoredItems may shrink the queue: Part 4 5.13.3.2 requires the
+            // excess notifications to be discarded following the configured policy
+            internal void TrimMonitoredItemQueue(MonitoredItem mi)
+            {
+                lock (mi.QueueDataSyncRoot)
+                {
+                    int queueSize = Math.Max(1, mi.QueueSize);
+                    int excess = mi.QueueData.Count - queueSize;
+                    if (excess <= 0)
+                    {
+                        return;
+                    }
+
+                    // A queue of one always holds the newest value
+                    if (queueSize == 1)
+                    {
+                        DequeueDataValues(mi.QueueData, excess);
+                        return;
+                    }
+
+                    if (mi.Parameters?.DiscardOldest ?? true)
+                    {
+                        // Discard the oldest values
+                        DequeueDataValues(mi.QueueData, excess);
+                        return;
+                    }
+
+                    // Keep the oldest values, discard the newest ones
+                    RotateDataValues(mi.QueueData, queueSize);
+                    DequeueDataValues(mi.QueueData, excess);
+                }
+            }
+
             private static void DequeueDataValues(ConcurrentQueue<DataValue> queue, int count)
             {
                 for (int i = 0; i < count; i++)
