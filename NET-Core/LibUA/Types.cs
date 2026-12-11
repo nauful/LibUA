@@ -6957,6 +6957,7 @@ namespace LibUA
 
             public ConcurrentQueue<DataValue> QueueData;
             public bool QueueOverflowed;
+            private readonly object queueDataLock = new();
 
             public Subscription ParentSubscription;
 
@@ -6983,6 +6984,10 @@ namespace LibUA
 
                 QueueOverflowed = false;
             }
+
+            // Held while QueueData changes: a full queue discards or replaces
+            // queued values, which must not interleave with a publish dequeuing them
+            public object QueueDataSyncRoot => queueDataLock;
         }
 
         public class Subscription

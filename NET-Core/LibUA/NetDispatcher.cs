@@ -343,23 +343,27 @@ namespace LibUA
 
                         var dvs = new List<DataValue>();
 
-                        while (mi.QueueData.TryPeek(out DataValue dv))
+                        // The peeked value must still be the head when it is dequeued
+                        lock (mi.QueueDataSyncRoot)
                         {
-                            // ClientHandle + dv
-                            int sizeRequired = 4 + respBuf.CodingSize(dv);
-                            if (availableSpaceLeft < sizeRequired)
+                            while (mi.QueueData.TryPeek(out DataValue dv))
                             {
-                                moreNotifications = true;
-                                break;
+                                // ClientHandle + dv
+                                int sizeRequired = 4 + respBuf.CodingSize(dv);
+                                if (availableSpaceLeft < sizeRequired)
+                                {
+                                    moreNotifications = true;
+                                    break;
+                                }
+
+                                availableSpaceLeft -= sizeRequired;
+
+                                dv.ServerTimestamp = req.Timestamp;
+                                dvs.Add(dv);
+
+                                mi.QueueData.TryDequeue(out dv);
+                                ++numPublishTableEntries;
                             }
-
-                            availableSpaceLeft -= sizeRequired;
-
-                            dv.ServerTimestamp = req.Timestamp;
-                            dvs.Add(dv);
-
-                            mi.QueueData.TryDequeue(out dv);
-                            ++numPublishTableEntries;
                         }
 
                         publishTable.Add(mi.Parameters.ClientHandle, dvs);

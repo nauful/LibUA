@@ -70,6 +70,9 @@ namespace LibUA
 
             public delegate bool MonitoringFilterHandler(MonitoringFilter filter);
 
+            // StatusCode InfoType DataValue (bit 10) with the Overflow InfoBit (bit 7)
+            private const uint StatusCodeOverflowBits = 0x480;
+
             protected ConcurrentDictionary<NodeId, Node> AddressSpaceTable;
             private HashSet<NodeId> internalAddressSpaceNodes;
             private Dictionary<NodeId, object> internalAddressSpaceValues;
@@ -173,14 +176,7 @@ namespace LibUA
                                 continue;
                             }
 
-                            if (mi.QueueData.Count >= mi.QueueSize)
-                            {
-                                mi.QueueOverflowed = true;
-                            }
-                            else
-                            {
-                                mi.QueueData.Enqueue(dv);
-                            }
+                            EnqueueDataValue(mi, dv);
 
                             if (mi.ParentSubscription.ChangeNotification == Subscription.ChangeNotificationType.None)
                             {
@@ -193,6 +189,82 @@ namespace LibUA
                 {
                     monitorMapRW.ExitReadLock();
                 }
+            }
+
+            /// <summary>
+            /// Queue a data change, applying the queue overflow handling of
+            /// https://reference.opcfoundation.org/Core/Part4/docs/5.12.1.5
+            /// </summary>
+            private static void EnqueueDataValue(MonitoredItem mi, DataValue dv)
+            {
+                lock (mi.QueueDataSyncRoot)
+                {
+                    // Read once, ModifyMonitoredItems can change it concurrently
+                    int queueSize = Math.Max(1, mi.QueueSize);
+                    int count = mi.QueueData.Count;
+                    if (count < queueSize)
+                    {
+                        mi.QueueData.Enqueue(dv);
+                        return;
+                    }
+
+                    mi.QueueOverflowed = true;
+
+                    // ConcurrentQueue only adds at its tail and removes at its head. Enumerating or
+                    // peeking it stops slot reuse, so every later Enqueue would allocate: kept values
+                    // are moved from head to tail instead. The queue is never left empty, as a
+                    // publish checks for queued values before taking the lock.
+                    if (queueSize == 1)
+                    {
+                        // No overflow is reported for a queue of one
+                        mi.QueueData.Enqueue(dv);
+                        DequeueDataValues(mi.QueueData, count);
+                        return;
+                    }
+
+                    int discardCount = count - queueSize + 1;
+                    if (mi.Parameters?.DiscardOldest ?? true)
+                    {
+                        // Discard the oldest values, then move a flagged copy of the new oldest one to the head
+                        DequeueDataValues(mi.QueueData, discardCount);
+                        mi.QueueData.Enqueue(dv);
+                        mi.QueueData.TryDequeue(out DataValue oldest);
+                        mi.QueueData.Enqueue(WithOverflowBit(oldest));
+                        RotateDataValues(mi.QueueData, queueSize - 1);
+                    }
+                    else
+                    {
+                        // Replace the newest values with a flagged copy of the new one
+                        RotateDataValues(mi.QueueData, queueSize - 1);
+                        DequeueDataValues(mi.QueueData, discardCount);
+                        mi.QueueData.Enqueue(WithOverflowBit(dv));
+                    }
+                }
+            }
+
+            private static void DequeueDataValues(ConcurrentQueue<DataValue> queue, int count)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    queue.TryDequeue(out _);
+                }
+            }
+
+            // Moves values from the head to the tail, keeping their order
+            private static void RotateDataValues(ConcurrentQueue<DataValue> queue, int count)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    queue.TryDequeue(out DataValue dv);
+                    queue.Enqueue(dv);
+                }
+            }
+
+            // A copy, as the same DataValue can be queued for other monitored items
+            private static DataValue WithOverflowBit(DataValue dv)
+            {
+                return new DataValue(dv.Value, (dv.StatusCode ?? (uint)StatusCode.Good) | StatusCodeOverflowBits,
+                    dv.SourceTimestamp, dv.ServerTimestamp);
             }
 
             public virtual void MonitorNotifyEvent(NodeId id, EventNotification ev, MonitoringFilterHandler filterHandler = null)
