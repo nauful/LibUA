@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -22,6 +23,7 @@ namespace LibUA
             private ManualResetEvent listenerAccepted = null;
             private ManualResetEvent listenerAbort = null;
             private Semaphore listenerAvailable = null;
+            private int listenerGeneration = 0;
             private readonly List<NetDispatcherBase> dispatchers = null;
             private readonly object dispatchersLock = new object();
 
@@ -51,6 +53,10 @@ namespace LibUA
                     Stop();
                 }
 
+                // A callback from an older listener must not add a dispatcher
+                // to the restarted server
+                Interlocked.Increment(ref listenerGeneration);
+
                 listenerAccepted = new ManualResetEvent(false);
                 listenerAbort = new ManualResetEvent(false);
                 listenerAvailable = new Semaphore(MaxClients, MaxClients);
@@ -65,26 +71,51 @@ namespace LibUA
                 listenerThread.Start(this);
             }
 
+            /// <summary>
+            /// Stops accepting connections and closes the connected clients.
+            /// </summary>
+            /// <remarks>
+            /// A dispatcher thread blocked in application code cannot be interrupted and may
+            /// still be running when Stop returns. It calls SessionRelease when that code
+            /// returns, so the application must not dispose state that SessionRelease uses
+            /// until then.
+            /// </remarks>
             public void Stop()
             {
                 if (listener != null)
                 {
+                    // End the listener thread before disposing the socket it accepts on
                     listenerAbort.Set();
                     listenerAccepted.Set();
+                    listenerThread?.Join();
 
                     listener.Dispose();
                     listener = null;
                 }
 
-                listenerThread?.Join();
-
-                while (dispatchers.Count > 0)
+                // Dispatcher threads remove themselves concurrently: close a snapshot
+                NetDispatcherBase[] toClose;
+                Monitor.Enter(dispatchersLock);
+                try
                 {
-                    var disp = dispatchers[0];
-                    disp.Close();
+                    toClose = dispatchers.ToArray();
+                }
+                finally
+                {
+                    Monitor.Exit(dispatchersLock);
                 }
 
-                dispatchers.Clear();
+                NetDispatcherBase.CloseAll(toClose);
+
+                Monitor.Enter(dispatchersLock);
+                try
+                {
+                    dispatchers.Clear();
+                }
+                finally
+                {
+                    Monitor.Exit(dispatchersLock);
+                }
             }
 
             protected static void ListenerThreadTarget(object args)
@@ -101,28 +132,55 @@ namespace LibUA
                         continue;
                     }
 
+                    // Stop() can start while waiting for a free slot
+                    if (listenerAbort.WaitOne(0))
+                    {
+                        listenerAvailable.Release();
+                        break;
+                    }
+
                     listenerAccepted.Reset();
-                    listener.BeginAccept(new AsyncCallback(AcceptCallback), this);
-                    listenerAccepted.WaitOne();
+                    var acceptState = new AcceptState(this, listener, listenerAccepted,
+                        listenerAbort, listenerAvailable, listenerGeneration);
+                    listener.BeginAccept(new AsyncCallback(AcceptCallback), acceptState);
+
+                    // Stop() also sets listenerAccepted, but that can come before the Reset above
+                    WaitHandle.WaitAny(new WaitHandle[] { listenerAccepted, listenerAbort });
                 }
             }
 
             protected static void AcceptCallback(IAsyncResult ar)
             {
-                (ar.AsyncState as Master).Accept(ar);
+                (ar.AsyncState as AcceptState)?.Master.Accept(ar);
             }
 
             protected void Accept(IAsyncResult ar)
             {
-                if (listener == null)
+                var state = ar.AsyncState as AcceptState;
+                if (state == null)
                 {
                     return;
                 }
 
+                Socket handler;
                 try
                 {
-                    var handler = listener.EndAccept(ar);
+                    // Use the listener captured by this accept: Stop() may
+                    // already have disposed it or Start() may have replaced it
+                    handler = state.Listener.EndAccept(ar);
+                }
+                catch
+                {
+                    // Listener closed
 
+                    state.Available.Release();
+                    state.Accepted.Set();
+                    return;
+                }
+
+                bool added = false;
+                try
+                {
                     if (handler != null)
                     {
                         handler.NoDelay = true;
@@ -130,27 +188,40 @@ namespace LibUA
                         Monitor.Enter(dispatchersLock);
                         try
                         {
-                            dispatchers.Add(new NetDispatcher(this, App, handler, logger));
+                            // Stop() sets the abort event before taking its
+                            // dispatcher snapshot, so an accept completing later
+                            // must not add a connection that Stop() will not close
+                            if (state.Generation == listenerGeneration && !state.Abort.WaitOne(0))
+                            {
+                                dispatchers.Add(new NetDispatcher(this, App, handler, logger));
+                                added = true;
+                            }
                         }
                         finally
                         {
                             Monitor.Exit(dispatchersLock);
                         }
                     }
-                    else
+                }
+                catch (Exception ex)
+                {
+                    logger?.Log(LogLevel.Error, ex, "Error accepting connection from {endPoint}", state.Listener.LocalEndPoint);
+                }
+
+                if (!added)
+                {
+                    try
                     {
-                        listenerAvailable.Release();
+                        handler?.Close();
+                    }
+                    catch
+                    {
                     }
 
-                    listenerAccepted.Set();
+                    state.Available.Release();
                 }
-                catch
-                {
-                    // Listener closed
 
-                    listenerAvailable.Release();
-                    listenerAccepted.Set();
-                }
+                state.Accepted.Set();
             }
 
             internal void RemoveDispatcher(NetDispatcherBase netDispatcher)
@@ -167,6 +238,29 @@ namespace LibUA
                 finally
                 {
                     Monitor.Exit(dispatchersLock);
+                }
+            }
+
+            // Everything a pending BeginAccept callback needs. Capturing these
+            // keeps a callback from an old listener from touching restarted state
+            private sealed class AcceptState
+            {
+                public readonly Master Master;
+                public readonly Socket Listener;
+                public readonly ManualResetEvent Accepted;
+                public readonly ManualResetEvent Abort;
+                public readonly Semaphore Available;
+                public readonly int Generation;
+
+                public AcceptState(Master master, Socket listener, ManualResetEvent accepted,
+                    ManualResetEvent abort, Semaphore available, int generation)
+                {
+                    Master = master;
+                    Listener = listener;
+                    Accepted = accepted;
+                    Abort = abort;
+                    Available = available;
+                    Generation = generation;
                 }
             }
         }
@@ -341,8 +435,9 @@ namespace LibUA
                     {
                         socket.Send(respBuf.Buffer, respBuf.Position, SocketFlags.None);
                     }
-                    catch (SocketException ex)
+                    catch (Exception ex)
                     {
+                        // Disconnected, or socket already disposed by Close()
                         logger?.Log(LogLevel.Error, "Socket error {statusCode} for TL error 0x{errorCode:X}", statusCode, ex.Message);
                     }
                 }
@@ -352,13 +447,30 @@ namespace LibUA
 
             private void ThreadTarget()
             {
-                var sessionInfo = new Application.SessionCreationInfo()
+                var sessionInfo = new Application.SessionCreationInfo();
+
+                try
                 {
-                    Endpoint = socket.RemoteEndPoint
-                };
+                    // Stop() may dispose the socket before this thread starts
+                    sessionInfo.Endpoint = socket.RemoteEndPoint;
+                    logger?.Log(LogLevel.Information, "Accepted connection from {endPoint}", sessionInfo.Endpoint);
 
-                logger?.Log(LogLevel.Information, "Accepted connection from {endPoint}", sessionInfo.Endpoint);
+                    ServeConnection(sessionInfo);
+                }
+                catch (Exception ex)
+                {
+                    // Application callbacks run on this thread: an exception
+                    // must close this connection, not end the process
+                    logger?.Log(LogLevel.Error, ex, "Error serving connection from {endPoint}", sessionInfo.Endpoint);
+                }
+                finally
+                {
+                    EndConnection(sessionInfo);
+                }
+            }
 
+            private void ServeConnection(Application.SessionCreationInfo sessionInfo)
+            {
                 config = new SLChannel
                 {
                     Endpoint = socket.RemoteEndPoint as IPEndPoint,
@@ -547,21 +659,35 @@ namespace LibUA
                 {
                     TLError(UAStatusCode);
                 }
+            }
 
-                // Before SessionRelease so the application still sees a valid session.
-                // MonitorRemove can be overridden: an exception must not skip the teardown
-                try
+            private void EndConnection(Application.SessionCreationInfo sessionInfo)
+            {
+                // config is null when SessionCreate threw: there is nothing to release
+                if (config != null)
                 {
-                    DeleteAllSubscriptions();
-                }
-                catch (Exception ex)
-                {
-                    logger?.Log(LogLevel.Error, ex, "Error removing monitored items for {endPoint}", sessionInfo.Endpoint);
+                    // Before SessionRelease so the application still sees a valid session.
+                    // MonitorRemove can be overridden: an exception must not skip the teardown
+                    try
+                    {
+                        DeleteAllSubscriptions();
+                    }
+                    catch (Exception ex)
+                    {
+                        logger?.Log(LogLevel.Error, ex, "Error removing monitored items for {endPoint}", sessionInfo.Endpoint);
+                    }
                 }
 
-                if (config.Session != null)
+                if (config?.Session != null)
                 {
-                    app.SessionRelease(config.Session);
+                    try
+                    {
+                        app.SessionRelease(config.Session);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger?.Log(LogLevel.Error, ex, "Error releasing session for {endPoint}", sessionInfo.Endpoint);
+                    }
                 }
 
                 try
@@ -647,32 +773,64 @@ namespace LibUA
 
             public void Close()
             {
-                if (thread != null)
-                {
-                    // Signal the dispatcher and let ThreadTarget own the
-                    // socket teardown. Closing the socket here races with
-                    // ThreadTarget and throws ObjectDisposedException
-                    threadAbort = true;
+                CloseAll(new[] { this });
+            }
 
-                    if (thread.IsAlive && !thread.Join(CloseJoinTimeoutMs))
+            // The dispatchers share each wait, so closing several takes no longer than closing one
+            internal static void CloseAll(NetDispatcherBase[] dispatchers)
+            {
+                // Signal the dispatchers and let ThreadTarget own the
+                // socket teardown. Closing the socket here races with
+                // ThreadTarget and throws ObjectDisposedException
+                foreach (var dispatcher in dispatchers)
+                {
+                    dispatcher.threadAbort = true;
+                }
+
+                var waited = Stopwatch.StartNew();
+                foreach (var dispatcher in dispatchers)
+                {
+                    if (!dispatcher.JoinThread(CloseJoinTimeoutMs - waited.ElapsedMilliseconds))
                     {
                         // Still wedged in a blocking call: dispose the
                         // socket to interrupt it, then wait for the exit
                         try
                         {
-                            socket?.Close();
+                            dispatcher.socket?.Close();
                         }
                         catch
                         {
                         }
-
-                        thread.Join();
                     }
-
-                    thread = null;
                 }
 
-                server.RemoveDispatcher(this);
+                waited.Restart();
+                foreach (var dispatcher in dispatchers)
+                {
+                    // A thread blocked in an application callback cannot be
+                    // interrupted: stop waiting so Close() cannot hang
+                    if (!dispatcher.JoinThread(CloseJoinTimeoutMs - waited.ElapsedMilliseconds))
+                    {
+                        dispatcher.logger?.Log(LogLevel.Warning, "Dispatcher for {endPoint} did not exit after close", dispatcher.config?.Endpoint);
+                    }
+
+                    dispatcher.thread = null;
+                    dispatcher.server.RemoveDispatcher(dispatcher);
+                }
+            }
+
+            private bool JoinThread(long timeoutMs)
+            {
+                Thread current = thread;
+
+                // A dispatcher cannot join itself: its teardown runs when the
+                // application callback returns
+                if (current == null || current == Thread.CurrentThread || !current.IsAlive)
+                {
+                    return true;
+                }
+
+                return current.Join((int)Math.Max(0, timeoutMs));
             }
         }
     }
