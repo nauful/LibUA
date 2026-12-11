@@ -100,10 +100,36 @@ namespace LibUA.Tests
                 // An exception escaping the dispatcher thread would end the test host here
                 Assert.True(app.SessionReleased.Wait(SessionReleaseTimeoutMs),
                     "The server did not release the session after MonitorRemove threw");
-                Assert.True(app.RemoveCountAtSessionRelease > 0,
-                    "The connection teardown did not remove the monitored items");
+                // Every item is attempted, even when the application throws
+                Assert.Equal(MonitoredNodes.Length, app.RemoveCountAtSessionRelease);
 
                 // The server still accepts and serves new connections
+                using var nextClient = CreateConnectedClient(port);
+            }
+            finally
+            {
+                master.Stop();
+            }
+        }
+
+        [Fact]
+        public void CloseSession_WhenMonitorRemoveThrows_StillReturnsGood()
+        {
+            var app = new CountingApplication { ThrowOnMonitorRemove = true };
+            int port = ReserveFreePort();
+            var master = new Master(app, port, 10, 30, 100, NullLogger.Instance);
+            master.Start();
+
+            try
+            {
+                using var client = CreateConnectedClient(port);
+                CreateSubscriptionWithMonitoredItems(client);
+
+                // A throwing override must not turn a graceful close into a
+                // dropped connection without a CloseSessionResponse
+                Assert.Equal(StatusCode.Good, client.CloseSession(deleteSubscriptions: true));
+                Assert.Equal(MonitoredNodes.Length, app.RemoveCount);
+
                 using var nextClient = CreateConnectedClient(port);
             }
             finally

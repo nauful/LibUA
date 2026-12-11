@@ -600,15 +600,28 @@ namespace LibUA
             // after the subscriptions that own them are gone
             private protected void DeleteAllSubscriptions()
             {
-                foreach (var sub in subscriptionMap.Values)
+                // Drop the subscriptions first: a throwing MonitorRemove
+                // override must not leave them registered
+                var subscriptions = new List<Subscription>(subscriptionMap.Values);
+                subscriptionMap.Clear();
+
+                foreach (var sub in subscriptions)
                 {
-                    foreach (var mi in sub.MonitoredItems.Values)
+                    var items = new List<MonitoredItem>(sub.MonitoredItems.Values);
+
+                    foreach (var mi in items)
                     {
-                        app.MonitorRemove(config.Session, mi);
+                        try
+                        {
+                            app.MonitorRemove(config.Session, mi);
+                        }
+                        catch (Exception ex)
+                        {
+                            // Best effort: one broken item must not strand the rest
+                            logger?.Log(LogLevel.Error, ex, "Error removing monitored item for {endPoint}", config.Endpoint);
+                        }
                     }
                 }
-
-                subscriptionMap.Clear();
             }
 
             private void DrainReceiveBuffer()

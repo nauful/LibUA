@@ -592,20 +592,37 @@ namespace LibUA
             // after the subscriptions that own them are gone
             private protected void DeleteAllSubscriptions()
             {
+                // Drop the subscriptions first: a throwing MonitorRemove
+                // override must not leave them registered
+                var subscriptions = new List<Subscription>();
                 lock (subscriptionMapLock)
                 {
-                    foreach (var sub in subscriptionMap.Values)
+                    subscriptions.AddRange(subscriptionMap.Values);
+                    subscriptionMap.Clear();
+                }
+
+                // Call the virtual method outside the locks so a slow override
+                // does not stall other subscription operations
+                foreach (var sub in subscriptions)
+                {
+                    List<MonitoredItem> items;
+                    lock (sub.MonitoredItemsSyncRoot)
                     {
-                        lock (sub.MonitoredItemsSyncRoot)
-                        {
-                            foreach (var mi in sub.MonitoredItems.Values)
-                            {
-                                app.MonitorRemove(config.Session, mi);
-                            }
-                        }
+                        items = new List<MonitoredItem>(sub.MonitoredItems.Values);
                     }
 
-                    subscriptionMap.Clear();
+                    foreach (var mi in items)
+                    {
+                        try
+                        {
+                            app.MonitorRemove(config.Session, mi);
+                        }
+                        catch (Exception ex)
+                        {
+                            // Best effort: one broken item must not strand the rest
+                            logger?.Log(LogLevel.Error, ex, "Error removing monitored item for {endPoint}", config.Endpoint);
+                        }
+                    }
                 }
             }
 
