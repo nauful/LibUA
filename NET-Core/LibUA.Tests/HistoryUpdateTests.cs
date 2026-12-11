@@ -12,12 +12,13 @@ namespace LibUA.Tests
     /// Regression test for the server decoding HistoryUpdate values:
     /// every DataValue of an UpdateDataDetails used to be written to the
     /// index of the update instead of its own index, so the application
-    /// received at most one non-null value.
+    /// received at most one non-null value, and an update after the first
+    /// one with fewer values than its index dropped the connection.
     /// </summary>
     public class HistoryUpdateTests
     {
         [Fact]
-        public void HistoryUpdate_WithSeveralValues_ApplicationReceivesAllInOrder()
+        public void HistoryUpdate_WithSeveralUpdatesAndValues_ApplicationReceivesAllInOrder()
         {
             int port = ReserveFreePort();
             var app = new HistoryUpdateCaptureApplication();
@@ -46,18 +47,28 @@ namespace LibUA.Tests
                             new(1.5, StatusCode.Good, timestamp),
                             new(2.5, StatusCode.Good, timestamp.AddHours(1)),
                             new(3.5, StatusCode.Good, timestamp.AddHours(2)),
-                        ])
+                        ]),
+                        // Its single value must land at index 0, not at the update index 1
+                        new(new NodeId(2, 2), PerformUpdateType.Insert,
+                        [
+                            new(4.5, StatusCode.Good, timestamp),
+                        ]),
                     ], out uint[] respStatuses);
 
                 Assert.Equal(StatusCode.Good, result);
-                Assert.Equal(new[] { (uint)StatusCode.Good }, respStatuses);
+                Assert.Equal(new[] { (uint)StatusCode.Good, (uint)StatusCode.Good }, respStatuses);
 
                 var updates = app.ReceivedUpdates;
                 Assert.NotNull(updates);
-                var update = Assert.Single(updates);
-                Assert.Equal(new NodeId(2, 1), update.NodeId);
-                Assert.Equal(PerformUpdateType.Replace, update.PerformUpdate);
-                Assert.Equal(new object?[] { 1.5, 2.5, 3.5 }, update.Value.Select(dv => dv?.Value));
+                Assert.Equal(2, updates.Length);
+
+                Assert.Equal(new NodeId(2, 1), updates[0].NodeId);
+                Assert.Equal(PerformUpdateType.Replace, updates[0].PerformUpdate);
+                Assert.Equal(new object?[] { 1.5, 2.5, 3.5 }, updates[0].Value.Select(dv => dv?.Value));
+
+                Assert.Equal(new NodeId(2, 2), updates[1].NodeId);
+                Assert.Equal(PerformUpdateType.Insert, updates[1].PerformUpdate);
+                Assert.Equal(new object?[] { 4.5 }, updates[1].Value.Select(dv => dv?.Value));
             }
             finally
             {
