@@ -201,6 +201,23 @@ namespace LibUA.Tests
             return ReceiveFrame() ?? Array.Empty<byte>();
         }
 
+        public void SendPublishWithAcks(uint[] subscriptionIds)
+        {
+            var frame = new FrameBuilder();
+            frame.EncodeServiceHeader(MessageType.Message, ChannelId, TokenId,
+                NextSequence(), NextRequest(), (uint)RequestCode.PublishRequest);
+            frame.Buffer.Encode(NewRequestHeader(AuthToken));
+
+            frame.Buffer.Encode((uint)subscriptionIds.Length);
+            for (int i = 0; i < subscriptionIds.Length; i++)
+            {
+                frame.Buffer.Encode(subscriptionIds[i]);
+                frame.Buffer.Encode((uint)i);
+            }
+
+            Send(frame);
+        }
+
         public static uint ReadMessageType(byte[] frame)
         {
             return (uint)(frame[0] | (frame[1] << 8) | (frame[2] << 16));

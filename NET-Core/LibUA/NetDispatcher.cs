@@ -11,6 +11,10 @@ namespace LibUA
     {
         public class NetDispatcher : NetDispatcherBase
         {
+            // A subscription cannot have more outstanding acknowledgements
+            // than it has publications in flight
+            private const int MaxPendingAcksPerSubscription = 256;
+
             protected string LoggerID()
             {
                 if (config.Session == null)
@@ -3738,11 +3742,20 @@ namespace LibUA
                         if (!recvBuf.Decode(out uint subId)) { return ErrorParseFail; }
                         if (!recvBuf.Decode(out uint seqNum)) { return ErrorParseFail; }
 
+                        // Acks for subscriptions this dispatcher does not own
+                        // are dropped; storing them grows without bound
+                        bool owned;
+                        lock (subscriptionMapLock)
+                        {
+                            owned = subscriptionMap.ContainsKey(subId);
+                        }
+                        if (!owned) { continue; }
+
                         lock (pendingAcksLock)
                         {
                             if (pendingSubscriptionAcknowledgements.TryGetValue(subId, out Queue<uint> seqQueue))
                             {
-                                seqQueue.Enqueue(seqNum);
+                                if (seqQueue.Count < MaxPendingAcksPerSubscription) { seqQueue.Enqueue(seqNum); }
                             }
                             else
                             {
