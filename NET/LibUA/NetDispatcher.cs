@@ -603,6 +603,12 @@ namespace LibUA
                         return ErrorInternal;
                     }
 
+                    if (config.MessageSecurityMode == MessageSecurityMode.Invalid)
+                    {
+                        UAStatusCode = (uint)StatusCode.BadSecurityModeRejected;
+                        return ErrorInternal;
+                    }
+
                     return DispatchMessage(config, recvBuf);
                 }
 
@@ -1481,6 +1487,17 @@ namespace LibUA
                 }
             }
 
+            private static bool IsSecurityModeCompatible(SecurityPolicy policy, uint mode)
+            {
+                bool plaintext = mode == (uint)MessageSecurityMode.None;
+                bool protectedMode = mode == (uint)MessageSecurityMode.Sign ||
+                    mode == (uint)MessageSecurityMode.SignAndEncrypt;
+
+                // No policy means plaintext only; a secure policy means signed
+                // or signed-and-encrypted only
+                return policy == SecurityPolicy.None ? plaintext : protectedMode;
+            }
+
             protected int DispatchOpen(SLChannel config, MemoryBuffer recvBuf)
             {
                 if (config.SecurityPolicy != SecurityPolicy.None)
@@ -1606,15 +1623,26 @@ namespace LibUA
                 if (!recvBuf.DecodeUAByteString(out byte[] clientNonce)) { return ErrorParseFail; }
                 if (!recvBuf.Decode(out uint reqLifetime)) { return ErrorParseFail; }
 
-                try
+                // Casting an arbitrary uint to an enum never throws. Reject
+                // unknown modes, and reject a mode that contradicts the
+                // policy: Basic256Sha256 with None would send plaintext.
+                if (!IsSecurityModeCompatible(config.SecurityPolicy, messageSecurityMode))
                 {
-                    config.MessageSecurityMode = (MessageSecurityMode)messageSecurityMode;
-                }
-                catch
-                {
-                    UAStatusCode = (uint)StatusCode.BadSecurityPolicyRejected;
+                    UAStatusCode = (uint)StatusCode.BadSecurityModeRejected;
                     return ErrorInternal;
                 }
+
+                var requestedMode = (MessageSecurityMode)messageSecurityMode;
+
+                // A renew must not downgrade an established channel
+                if (securityTokenRequestType == (uint)SecurityTokenRequestType.Renew &&
+                    requestedMode != config.MessageSecurityMode)
+                {
+                    UAStatusCode = (uint)StatusCode.BadSecurityModeRejected;
+                    return ErrorInternal;
+                }
+
+                config.MessageSecurityMode = requestedMode;
 
                 if (securityTokenRequestType == (uint)SecurityTokenRequestType.Issue)
                 {
