@@ -946,6 +946,25 @@ namespace LibUA
                     if (!recvBuf.DecodeUAString(out string policyId)) { return ErrorParseFail; }
                     if (!recvBuf.DecodeUAByteString(out certificateData)) { return ErrorParseFail; }
 
+                    try
+                    {
+#pragma warning disable SYSLIB0057 // X509CertificateLoader unavailable on net462 target
+                        using (var userCertificate = new X509Certificate2(certificateData))
+                        {
+#pragma warning restore SYSLIB0057
+                            if (!UASecurity.VerifyCertificate(userCertificate))
+                            {
+                                UAStatusCode = (uint)StatusCode.BadCertificateInvalid;
+                                return ErrorInternal;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        UAStatusCode = (uint)StatusCode.BadCertificateInvalid;
+                        return ErrorInternal;
+                    }
+
                     if (!app.SessionValidateClientUser(config.Session, new UserIdentityX509IdentityToken(policyId, certificateData)))
                     {
                         UAStatusCode = (uint)StatusCode.BadSecurityChecksFailed;
@@ -960,6 +979,16 @@ namespace LibUA
 
                 if (!recvBuf.DecodeUAString(out string userTokenAlgorithm)) { return ErrorParseFail; }
                 if (!recvBuf.DecodeUAByteString(out byte[] userTokenSignature)) { return ErrorParseFail; }
+
+                // Possession of the token certificate must be proven; a
+                // copied certificate otherwise impersonates the user
+                if (certificateData != null &&
+                    (string.IsNullOrEmpty(userTokenAlgorithm) || userTokenSignature == null ||
+                     userTokenSignature.Length == 0))
+                {
+                    UAStatusCode = (uint)StatusCode.BadUserSignatureInvalid;
+                    return ErrorInternal;
+                }
 
                 if (userTokenAlgorithm != null && userTokenSignature != null)
                 {

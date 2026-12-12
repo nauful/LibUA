@@ -854,9 +854,20 @@ namespace LibUA
             return buffer;
         }
 
+        // Below 2048 bits an RSA key is not adequate for new deployments
+        private const int MinRsaKeySizeBits = 2048;
+
         public static bool VerifyCertificate(X509Certificate2 senderCert)
         {
-            return senderCert != null;
+            if (senderCert == null) { return false; }
+
+            var now = DateTime.Now;
+            if (now < senderCert.NotBefore || now > senderCert.NotAfter) { return false; }
+
+            using (var rsa = senderCert.GetRSAPublicKey())
+            {
+                return rsa != null && rsa.KeySize >= MinRsaKeySizeBits;
+            }
         }
 
         public static byte[] SHACalculate(byte[] data, SecurityPolicy policy)
