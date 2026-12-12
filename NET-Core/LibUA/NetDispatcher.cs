@@ -855,6 +855,14 @@ namespace LibUA
 
             protected int DispatchMessage_ActivateSessionRequest(SLChannel config, RequestHeader reqHeader, MemoryBuffer recvBuf, uint messageSize)
             {
+                // Activation requires the token handed out by CreateSession.
+                // Without it every request-header auth check is skipped.
+                if (config.AuthToken == null)
+                {
+                    UAStatusCode = (uint)StatusCode.BadSessionIdInvalid;
+                    return ErrorInternal;
+                }
+
                 var strLocalCert = config.MessageSecurityMode != MessageSecurityMode.None
                     ? app.ApplicationCertificate?.Export(X509ContentType.Cert)
                     : null;

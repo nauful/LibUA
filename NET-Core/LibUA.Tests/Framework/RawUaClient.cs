@@ -145,17 +145,17 @@ namespace LibUA.Tests
             frame.Buffer.Encode((UInt32)0xFFFFFFFFu);
             frame.Buffer.Encode((UInt32)0xFFFFFFFFu);
 
-            int bodyPosition = frame.Buffer.Position;
             frame.Buffer.Encode(new NodeId(UAConst.X509IdentityToken_Encoding_DefaultBinary));
             frame.Buffer.Encode((byte)1);
+            int sizePosition = frame.Buffer.Position;
             frame.Buffer.Encode((UInt32)0);
             int tokenStart = frame.Buffer.Position;
             frame.Buffer.EncodeUAString("0");
             frame.Buffer.EncodeUAByteString(identityCertificate.Export(X509ContentType.Cert));
-            uint tokenSize = (uint)(frame.Buffer.Position - tokenStart);
-            frame.Buffer.Position = bodyPosition + 1 + 1;
-            frame.Buffer.Encode(tokenSize);
-            frame.Buffer.Position = tokenStart + (int)tokenSize;
+            int tokenEnd = frame.Buffer.Position;
+            frame.Buffer.Position = sizePosition;
+            frame.Buffer.Encode((uint)(tokenEnd - tokenStart));
+            frame.Buffer.Position = tokenEnd;
 
             if (includeSignature)
             {
@@ -184,16 +184,16 @@ namespace LibUA.Tests
             frame.Buffer.Encode((UInt32)0xFFFFFFFFu);
             frame.Buffer.Encode((UInt32)0xFFFFFFFFu);
 
-            int bodyPosition = frame.Buffer.Position;
             frame.Buffer.Encode(new NodeId(UAConst.AnonymousIdentityToken_Encoding_DefaultBinary));
             frame.Buffer.Encode((byte)1);
+            int sizePosition = frame.Buffer.Position;
             frame.Buffer.Encode((UInt32)0);
             int tokenStart = frame.Buffer.Position;
             frame.Buffer.EncodeUAString("0");
-            uint tokenSize = (uint)(frame.Buffer.Position - tokenStart);
-            frame.Buffer.Position = bodyPosition + 1 + 1;
-            frame.Buffer.Encode(tokenSize);
-            frame.Buffer.Position = tokenStart + (int)tokenSize;
+            int tokenEnd = frame.Buffer.Position;
+            frame.Buffer.Position = sizePosition;
+            frame.Buffer.Encode((uint)(tokenEnd - tokenStart));
+            frame.Buffer.Position = tokenEnd;
 
             frame.Buffer.EncodeUAString((string)null);
             frame.Buffer.EncodeUAByteString(null);
