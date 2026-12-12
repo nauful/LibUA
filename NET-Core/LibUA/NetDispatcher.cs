@@ -2024,7 +2024,7 @@ namespace LibUA
                     if (!recvBuf.Decode(out long StartTimeTick)) { return ErrorParseFail; }
                     if (!recvBuf.Decode(out long EndTimeTick)) { return ErrorParseFail; }
                     if (!recvBuf.Decode(out double ProcessingInterval)) { return ErrorParseFail; }
-                    if (!recvBuf.Decode(out int NoOfAggregateTypes)) { return ErrorParseFail; }
+                    if (!recvBuf.DecodeArraySize(out uint NoOfAggregateTypes)) { return ErrorParseFail; }
 
                     AggregateTypes = new NodeId[NoOfAggregateTypes];
                     for (uint i = 0; i < NoOfAggregateTypes; i++)
@@ -2058,7 +2058,7 @@ namespace LibUA
                 {
                     DateTime[] ReqTimes;
 
-                    if (!recvBuf.Decode(out int NoOfReqTimes)) { return ErrorParseFail; }
+                    if (!recvBuf.DecodeArraySize(out uint NoOfReqTimes)) { return ErrorParseFail; }
 
                     ReqTimes = new DateTime[NoOfReqTimes];
                     for (uint i = 0; i < NoOfReqTimes; i++)
@@ -2437,7 +2437,7 @@ namespace LibUA
                     return ErrorParseFail;
                 }
 
-                if (!recvBuf.Decode(out uint noOfNodesToRead)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint noOfNodesToRead)) { return ErrorParseFail; }
 
                 var readValueIds = new ReadValueId[noOfNodesToRead];
                 for (uint i = 0; i < noOfNodesToRead; i++)
@@ -2482,7 +2482,7 @@ namespace LibUA
             {
                 // TODO: Verify
 
-                if (!recvBuf.Decode(out int NoOfHistoryUpdateDetails)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint NoOfHistoryUpdateDetails)) { return ErrorParseFail; }
 
                 using var respBuf = new MemoryBuffer(maximumMessageSize);
                 var historyUpdates = new HistoryUpdateData[NoOfHistoryUpdateDetails];
@@ -2511,7 +2511,7 @@ namespace LibUA
 
                     if (!recvBuf.Decode(out NodeId nodeId)) { return ErrorParseFail; }
                     if (!recvBuf.Decode(out uint perform)) { return ErrorParseFail; }
-                    if (!recvBuf.Decode(out uint numValues)) { return ErrorParseFail; }
+                    if (!recvBuf.DecodeArraySize(out uint numValues)) { return ErrorParseFail; }
 
                     var dv = new DataValue[numValues];
                     for (uint j = 0; j < numValues; j++)
@@ -2563,7 +2563,7 @@ namespace LibUA
             protected int DispatchMessage_WriteRequest(SLChannel config, RequestHeader reqHeader, MemoryBuffer recvBuf, uint messageSize)
             {
 
-                if (!recvBuf.Decode(out uint NoOfNodesToWrite)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint NoOfNodesToWrite)) { return ErrorParseFail; }
 
                 var writeValues = new WriteValue[NoOfNodesToWrite];
                 for (uint i = 0; i < NoOfNodesToWrite; i++)
@@ -2616,7 +2616,7 @@ namespace LibUA
                 requestedMaxRefPerNode = Math.Min(requestedMaxRefPerNode, MaxBrowseResults);
                 if (requestedMaxRefPerNode == 0) { requestedMaxRefPerNode = MaxBrowseResults; }
 
-                if (!recvBuf.Decode(out uint noOfNodesToBrowse)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint noOfNodesToBrowse)) { return ErrorParseFail; }
 
                 var browseDescs = new BrowseDescription[noOfNodesToBrowse];
                 for (uint i = 0; i < noOfNodesToBrowse; i++)
@@ -2688,7 +2688,7 @@ namespace LibUA
             {
 
                 if (!recvBuf.Decode(out bool ReleaseContinuationPoints)) { return ErrorParseFail; }
-                if (!recvBuf.Decode(out uint NoOfContinuationPoints)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint NoOfContinuationPoints)) { return ErrorParseFail; }
 
                 var browseContPoints = new byte[NoOfContinuationPoints][];
                 for (uint i = 0; i < NoOfContinuationPoints; i++)
@@ -2801,7 +2801,7 @@ namespace LibUA
 
                 BrowsePath[] BrowsePaths;
 
-                if (!recvBuf.Decode(out uint NoOfBrowsePaths)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint NoOfBrowsePaths)) { return ErrorParseFail; }
                 BrowsePaths = new BrowsePath[NoOfBrowsePaths];
                 for (uint i = 0; i < NoOfBrowsePaths; i++)
                 {
@@ -2848,7 +2848,7 @@ namespace LibUA
                     if (!recvBuf.Decode(out NodeId objectId)) { return ErrorParseFail; }
                     if (!recvBuf.Decode(out NodeId nodeId)) { return ErrorParseFail; }
 
-                    if (!recvBuf.Decode(out uint numVariants)) { return ErrorParseFail; }
+                    if (!recvBuf.DecodeArraySize(out uint numVariants)) { return ErrorParseFail; }
                     var inputArgs = new object[numVariants];
                     for (uint j = 0; j < numVariants; j++)
                     {
@@ -2919,7 +2919,7 @@ namespace LibUA
             /// <returns></returns>
             protected int DispatchMessage_RegisterNodesRequest(SLChannel config, RequestHeader reqHeader, MemoryBuffer recvBuf, uint messageSize)
             {
-                if (!recvBuf.Decode(out uint noOfNodesToRegister)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint noOfNodesToRegister)) { return ErrorParseFail; }
 
                 var nodesToRegister = new NodeId[noOfNodesToRegister];
                 for (uint i = 0; i < noOfNodesToRegister; i++)
@@ -2970,7 +2970,7 @@ namespace LibUA
             /// <returns></returns>
             protected int DispatchMessage_UnregisterNodesRequest(SLChannel config, RequestHeader reqHeader, MemoryBuffer recvBuf, uint messageSize)
             {
-                if (!recvBuf.Decode(out uint noOfNodesToUnregister)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint noOfNodesToUnregister)) { return ErrorParseFail; }
 
                 var nodesToUnregister = new NodeId[noOfNodesToUnregister];
                 for (uint i = 0; i < noOfNodesToUnregister; i++)
@@ -3077,7 +3077,7 @@ namespace LibUA
                 UInt32[] SubscriptionIds;
 
                 if (!recvBuf.Decode(out bool PublishingEnabled)) { return ErrorParseFail; }
-                if (!recvBuf.Decode(out uint NoOfSubscriptionIds)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint NoOfSubscriptionIds)) { return ErrorParseFail; }
 
                 SubscriptionIds = new UInt32[NoOfSubscriptionIds];
                 for (int i = 0; i < NoOfSubscriptionIds; i++)
@@ -3174,7 +3174,7 @@ namespace LibUA
             {
                 UInt32[] SubIds;
 
-                if (!recvBuf.Decode(out uint NoOfSubIds)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint NoOfSubIds)) { return ErrorParseFail; }
                 SubIds = new UInt32[NoOfSubIds];
                 for (uint i = 0; i < NoOfSubIds; i++)
                 {
@@ -3268,7 +3268,7 @@ namespace LibUA
                     return ErrorParseFail;
                 }
 
-                if (!recvBuf.Decode(out uint NoOfItemsToCreate)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint NoOfItemsToCreate)) { return ErrorParseFail; }
                 var createRequests = new MonitoredItemCreateRequest[NoOfItemsToCreate];
                 var createResponses = new MonitoredItemCreateResult[NoOfItemsToCreate];
 
@@ -3383,7 +3383,7 @@ namespace LibUA
 
                 if (!recvBuf.Decode(out uint _)) { return ErrorParseFail; }
 
-                if (!recvBuf.Decode(out uint NoOfItemsToModify)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint NoOfItemsToModify)) { return ErrorParseFail; }
 
                 using var respBuf = new MemoryBuffer(maximumMessageSize);
                 bool succeeded = DispatchMessage_WriteHeader(config, respBuf,
@@ -3429,7 +3429,7 @@ namespace LibUA
                     return ErrorParseFail;
                 }
 
-                if (!recvBuf.Decode(out uint NoOfItemsToModify)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint NoOfItemsToModify)) { return ErrorParseFail; }
 
                 Subscription sub;
                 lock (subscriptionMapLock)
@@ -3511,7 +3511,7 @@ namespace LibUA
                 UInt32[] MonitoredItemIds;
 
                 if (!recvBuf.Decode(out uint SubscriptionId)) { return ErrorParseFail; }
-                if (!recvBuf.Decode(out uint NoOfMonitoredItemIds)) { return ErrorParseFail; }
+                if (!recvBuf.DecodeArraySize(out uint NoOfMonitoredItemIds)) { return ErrorParseFail; }
 
                 MonitoredItemIds = new UInt32[NoOfMonitoredItemIds];
                 for (uint i = 0; i < NoOfMonitoredItemIds; i++)

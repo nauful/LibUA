@@ -1455,7 +1455,9 @@ namespace LibUA
                 return true;
             }
 
-            if (!mem.EnsureAvailable((int)Length, true))
+            // A length above int.MaxValue wraps negative in the cast and
+            // would slip past EnsureAvailable
+            if (Length > int.MaxValue || !mem.EnsureAvailable((int)Length, true))
             {
                 return false;
             }
@@ -1529,10 +1531,17 @@ namespace LibUA
                 return true;
             }
 
+            // Counted elements need at least one byte each; reject a count
+            // that cannot fit before allocating the table
+            if (Length > (uint)(mem.Capacity - mem.Position))
+            {
+                return false;
+            }
+
             table = new string[Length];
             for (int i = 0; i < Length; i++)
             {
-                mem.DecodeUAString(out table[i]);
+                if (!mem.DecodeUAString(out table[i])) { return false; }
             }
 
             return true;
@@ -1572,8 +1581,9 @@ namespace LibUA
                 return true;
             }
 
-            var arr = new byte[Length];
-            if (!mem.EnsureAvailable((int)Length, true))
+            // A length above int.MaxValue wraps negative in the cast and
+            // would slip past EnsureAvailable
+            if (Length > int.MaxValue || !mem.EnsureAvailable((int)Length, true))
             {
                 return false;
             }
@@ -1584,6 +1594,7 @@ namespace LibUA
                 return true;
             }
 
+            var arr = new byte[Length];
             Array.Copy(mem.Buffer, mem.Position, arr, 0, Length);
             mem.Position += (int)Length;
 

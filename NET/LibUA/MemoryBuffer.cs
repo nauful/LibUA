@@ -408,6 +408,14 @@ namespace LibUA
                     return false;
                 }
 
+                // Every encoded element costs at least one byte. A count that
+                // cannot fit the remaining bytes is malformed, and allocating
+                // it would let a tiny frame request gigabytes.
+                if (v > (uint)(Capacity - Position))
+                {
+                    return false;
+                }
+
                 return true;
             }
 
@@ -653,7 +661,7 @@ namespace LibUA
                 if ((mask & 0x80) != 0)
                 {
                     if (!Decode(out int arrLen)) { return false; }
-                    if (arrLen < 0) { return false; }
+                    if (arrLen < 0 || arrLen > Capacity - Position) { return false; }
 
                     Type type = Coding.GetNetType((VariantType)(mask & 0x3F));
 
