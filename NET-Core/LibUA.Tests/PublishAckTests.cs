@@ -15,6 +15,7 @@ namespace LibUA.Tests
     /// dispatcher must drop acks for subscriptions it does not own, otherwise
     /// a client can grow the acknowledgement map without bound.
     /// </summary>
+    [Collection("RawSockets")]
     public class PublishAckTests
     {
         private const int RequestCount = 100;

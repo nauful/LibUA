@@ -914,20 +914,21 @@ namespace LibUA
         public static bool SHAVerify(byte[] data, byte[] hash, SecurityPolicy policy)
         {
             var calc = SHACalculate(data, policy);
-            if (calc.Length != hash.Length)
+            return FixedTimeEquals(calc, hash);
+        }
+
+        // Early exit leaks how much of a MAC or thumbprint matched
+        private static bool FixedTimeEquals(byte[] left, byte[] right)
+        {
+            if (left == null || right == null || left.Length != right.Length) { return false; }
+
+            int diff = 0;
+            for (int i = 0; i < left.Length; i++)
             {
-                return false;
+                diff |= left[i] ^ right[i];
             }
 
-            for (int i = 0; i < calc.Length; i++)
-            {
-                if (hash[i] != calc[i])
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            return diff == 0;
         }
 
         public static byte[] PSHA(byte[] secret, byte[] seed, int length, SecurityPolicy policy)
@@ -1029,20 +1030,28 @@ namespace LibUA
                     var sig = new ArraySegment<byte>(recvBuf.Buffer, (int)messageSize - sigSize, sigSize).ToArray();
                     var sigExpect = UASecurity.SymmetricSign(remoteKeysets[keysetIdx].SymSignKey, sigData, policy);
 
-                    if (sig.Length != sigExpect.Length)
+                    if (!FixedTimeEquals(sig, sigExpect))
                     {
                         return StatusCode.BadSecurityChecksFailed;
                     }
 
-                    for (int i = 0; i < sig.Length; i++)
+                    byte padValue = securityMode == MessageSecurityMode.SignAndEncrypt ? (byte)(recvBuf.Buffer[messageSize - sigSize - 1] + 1) : (byte)0;
+
+                    // Every padding byte must carry the declared value,
+                    // otherwise the decoded size is attacker chosen
+                    if (securityMode == MessageSecurityMode.SignAndEncrypt)
                     {
-                        if (sig[i] != sigExpect[i])
+                        // A last byte of 0xFF wraps the length to zero
+                        if (padValue == 0) { return StatusCode.BadSecurityChecksFailed; }
+
+                        int paddingStart = (int)messageSize - sigSize - padValue;
+                        if (paddingStart < messageEncodedBlockStart) { return StatusCode.BadSecurityChecksFailed; }
+
+                        for (int i = paddingStart; i < (int)messageSize - sigSize; i++)
                         {
-                            return StatusCode.BadSecurityChecksFailed;
+                            if (recvBuf.Buffer[i] != (byte)(padValue - 1)) { return StatusCode.BadSecurityChecksFailed; }
                         }
                     }
-
-                    byte padValue = securityMode == MessageSecurityMode.SignAndEncrypt ? (byte)(recvBuf.Buffer[messageSize - sigSize - 1] + 1) : (byte)0;
                     if (decrSize > 0)
                     {
                         decrSize -= sigSize;

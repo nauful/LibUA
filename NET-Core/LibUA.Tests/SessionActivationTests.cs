@@ -13,6 +13,7 @@ namespace LibUA.Tests
     /// that guard the dispatcher reaches Established with a null token and
     /// every later request-header token check is skipped.
     /// </summary>
+    [Collection("RawSockets")]
     public class SessionActivationTests
     {
         [Fact]

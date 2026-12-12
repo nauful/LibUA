@@ -13,6 +13,7 @@ namespace LibUA.Tests
     /// contradicts the security policy must be rejected at Open. Otherwise
     /// a secure policy can be negotiated and then bypassed with plaintext.
     /// </summary>
+    [Collection("RawSockets")]
     public class SecurityModeTests
     {
         private const int ReceiveTimeoutMs = 5000;

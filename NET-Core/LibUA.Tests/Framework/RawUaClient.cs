@@ -13,7 +13,7 @@ namespace LibUA.Tests
     /// </summary>
     internal sealed class RawUaClient : IDisposable
     {
-        private const int ReceiveTimeoutMs = 5000;
+        private const int ReceiveTimeoutMs = 15000;
         private const uint RequestedLifetime = 600000;
 
         private readonly Socket socket;

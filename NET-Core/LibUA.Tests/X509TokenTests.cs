@@ -13,6 +13,7 @@ namespace LibUA.Tests
     /// key. An X.509 identity token must not be accepted over plaintext and
     /// must carry a signature proving possession of its private key.
     /// </summary>
+    [Collection("RawSockets")]
     public class X509TokenTests
     {
         [Fact]
