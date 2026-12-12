@@ -797,6 +797,62 @@ namespace LibUA
                 return succeeded;
             }
 
+            // Decrypted user-name token layout:
+            //   [4-byte length][password][server nonce][padding]
+            // LibUA clients count the nonce in the length; Part 4 does not.
+            // Both are accepted, but the nonce must match this session or a
+            // captured blob can be replayed forever.
+            private static bool TryExtractPassword(byte[] decrypted, byte[] nonce, out byte[] password)
+            {
+                password = null;
+                if (decrypted == null || decrypted.Length < 4) { return false; }
+
+                int declared = BitConverter.ToInt32(decrypted, 0);
+                int nonceLength = nonce?.Length ?? 0;
+                int available = decrypted.Length - 4;
+                if (declared < 0 || declared > available) { return false; }
+
+                if (nonceLength > 0 && declared >= nonceLength)
+                {
+                    int passwordLength = declared - nonceLength;
+                    if (FixedTimeEquals(decrypted, 4 + passwordLength, nonce))
+                    {
+                        password = Slice(decrypted, 4, passwordLength);
+                        return true;
+                    }
+                }
+
+                if (declared <= available - nonceLength &&
+                    FixedTimeEquals(decrypted, 4 + declared, nonce))
+                {
+                    password = Slice(decrypted, 4, declared);
+                    return true;
+                }
+
+                return false;
+            }
+
+            private static bool FixedTimeEquals(byte[] source, int offset, byte[] expected)
+            {
+                if (expected == null || expected.Length == 0) { return true; }
+                if (source == null || offset < 0 || offset + expected.Length > source.Length) { return false; }
+
+                int diff = 0;
+                for (int i = 0; i < expected.Length; i++)
+                {
+                    diff |= source[offset + i] ^ expected[i];
+                }
+
+                return diff == 0;
+            }
+
+            private static byte[] Slice(byte[] source, int offset, int length)
+            {
+                var result = new byte[length];
+                Array.Copy(source, offset, result, 0, length);
+                return result;
+            }
+
             protected int DispatchMessage_ActivateSessionRequest(SLChannel config, RequestHeader reqHeader, MemoryBuffer recvBuf, uint messageSize)
             {
                 var strLocalCert = config.MessageSecurityMode != MessageSecurityMode.None
@@ -876,15 +932,8 @@ namespace LibUA
                             app.ApplicationCertificate, app.ApplicationPrivateKey,
                             UASecurity.UseOaepForSecuritySigPolicyUri(algorithm));
 
-                        int passByteLen = expectHash[0] | (expectHash[1] << 8) | (expectHash[2] << 16) | (expectHash[3] << 24);
-
-                        if (config.SessionIssuedNonce != null)
-                        {
-                            passByteLen -= config.SessionIssuedNonce.Length;
-                        }
-
-                        var passSegment = new ArraySegment<byte>(expectHash, 4, passByteLen);
-                        if (!app.SessionValidateClientUser(config.Session, new UserIdentityUsernameToken(policyId, username, passSegment.ToArray(), algorithm)))
+                        if (!TryExtractPassword(expectHash, config.SessionIssuedNonce, out byte[] decodedPassword) ||
+                            !app.SessionValidateClientUser(config.Session, new UserIdentityUsernameToken(policyId, username, decodedPassword, algorithm)))
                         {
                             UAStatusCode = (uint)StatusCode.BadSecurityChecksFailed;
                             return ErrorParseFail;
