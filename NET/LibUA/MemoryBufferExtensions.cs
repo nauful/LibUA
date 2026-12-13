@@ -7,6 +7,9 @@ namespace LibUA
 {
     public static class MemoryBufferExtensions
     {
+        // Strings carry a four-byte length prefix
+        private const uint MinStringElementSize = 4;
+
         private static byte DoubleToByte(double v)
         {
             int i = (int)(v / 1.0);
@@ -1531,9 +1534,9 @@ namespace LibUA
                 return true;
             }
 
-            // Counted elements need at least one byte each; reject a count
-            // that cannot fit before allocating the table
-            if (Length > (uint)(mem.Capacity - mem.Position))
+            // Every string carries a four-byte length prefix; reject a
+            // count that cannot fit before allocating the table
+            if (Length > (uint)(mem.Capacity - mem.Position) / MinStringElementSize)
             {
                 return false;
             }

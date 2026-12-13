@@ -2,8 +2,6 @@ using System.Net;
 using System.Net.Sockets;
 using LibUA.Core;
 using LibUA.Server;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LibUA.Tests
@@ -67,7 +65,7 @@ namespace LibUA.Tests
         private static (Socket Socket, Master Master) ConnectAndOpen(uint mode)
         {
             int port = ReserveFreePort();
-            var master = new Master(new CertificateApplication(), port, 10, 30, 100, NullLogger.Instance);
+            var master = new Master(new TestCertificateApplication(), port, 10, 30, 100, NullLogger.Instance);
             master.Start();
 
             var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
@@ -186,25 +184,6 @@ namespace LibUA.Tests
             var frame = new byte[buffer.Position];
             Array.Copy(buffer.Buffer, frame, frame.Length);
             return frame;
-        }
-
-        private sealed class CertificateApplication : Application
-        {
-            private readonly RSA privateKey;
-            private readonly X509Certificate2 certificate;
-
-            public CertificateApplication()
-            {
-                privateKey = RSA.Create(2048);
-                var request = new CertificateRequest("CN=LibUA test server",
-                    privateKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-                certificate = request.CreateSelfSigned(
-                    DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-            }
-
-            public override X509Certificate2? ApplicationCertificate => certificate;
-
-            public override RSA? ApplicationPrivateKey => privateKey;
         }
 
         private static int ReserveFreePort()

@@ -798,6 +798,46 @@ namespace LibUA
             }
         }
 
+        // Wire bytes are parsed here so dispatchers only handle validated identities
+        internal static bool TryVerifyCertificate(byte[] certificateData)
+        {
+            if (!TryLoadCertificate(certificateData, out X509Certificate2 certificate)) { return false; }
+
+            using (certificate)
+            {
+                return VerifyCertificate(certificate);
+            }
+        }
+
+        internal static bool TryVerifySigned(ArraySegment<byte> data, byte[] signature, byte[] certificateData, string hashAlgorithm)
+        {
+            if (!TryLoadCertificate(certificateData, out X509Certificate2 certificate)) { return false; }
+
+            using (certificate)
+            {
+                return VerifySigned(data, signature, certificate, hashAlgorithm);
+            }
+        }
+
+        private static bool TryLoadCertificate(byte[] certificateData, out X509Certificate2 certificate)
+        {
+            certificate = null;
+            if (certificateData == null || certificateData.Length == 0) { return false; }
+
+            try
+            {
+#pragma warning disable SYSLIB0057 // X509CertificateLoader unavailable on older targets
+                certificate = new X509Certificate2(certificateData);
+#pragma warning restore SYSLIB0057
+                return true;
+            }
+            catch
+            {
+                certificate = null;
+                return false;
+            }
+        }
+
         public static byte[] SHACalculate(byte[] data, SecurityPolicy policy)
         {
             using (var sha = HashAlgorithmForSecurityPolicy(policy))
@@ -837,15 +877,24 @@ namespace LibUA
             return FixedTimeEquals(calc, hash);
         }
 
-        // Early exit leaks how much of a MAC or thumbprint matched
-        private static bool FixedTimeEquals(byte[] left, byte[] right)
+        // Whole buffers must match in length before the bytes are compared
+        internal static bool FixedTimeEquals(byte[] left, byte[] right)
         {
             if (left == null || right == null || left.Length != right.Length) { return false; }
 
+            return FixedTimeEquals(left, 0, right);
+        }
+
+        // Early exit leaks how much of a MAC or thumbprint matched
+        internal static bool FixedTimeEquals(byte[] source, int offset, byte[] expected)
+        {
+            if (source == null || expected == null) { return false; }
+            if (offset < 0 || expected.Length > source.Length - offset) { return false; }
+
             int diff = 0;
-            for (int i = 0; i < left.Length; i++)
+            for (int i = 0; i < expected.Length; i++)
             {
-                diff |= left[i] ^ right[i];
+                diff |= source[offset + i] ^ expected[i];
             }
 
             return diff == 0;

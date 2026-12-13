@@ -12,8 +12,7 @@ namespace LibUA
     {
         public class NetDispatcher : NetDispatcherBase
         {
-            // A subscription cannot have more outstanding acknowledgements
-            // than it has publications in flight
+            // Cap stored acks so a client cannot grow the queue without bound
             private const int MaxPendingAcksPerSubscription = 256;
 
             protected string LoggerID()
@@ -782,60 +781,48 @@ namespace LibUA
                 return succeeded;
             }
 
+            private const int PasswordLengthPrefixSize = 4;
+
             // Decrypted user-name token layout:
-            //   [4-byte length][password][server nonce][padding]
+            //   [length prefix][password][server nonce][padding]
             // LibUA clients count the nonce in the length; Part 4 does not.
             // Both are accepted, but the nonce must match this session or a
             // captured blob can be replayed forever.
             private static bool TryExtractPassword(byte[] decrypted, byte[] nonce, out byte[] password)
             {
                 password = null;
-                if (decrypted == null || decrypted.Length < 4) { return false; }
+                if (decrypted == null || decrypted.Length < PasswordLengthPrefixSize) { return false; }
 
                 int declared = BitConverter.ToInt32(decrypted, 0);
                 int nonceLength = nonce?.Length ?? 0;
-                int available = decrypted.Length - 4;
+                int available = decrypted.Length - PasswordLengthPrefixSize;
                 if (declared < 0 || declared > available) { return false; }
 
-                if (nonceLength > 0 && declared >= nonceLength)
+                // Without an issued nonce the token carries the password only
+                if (nonceLength == 0)
+                {
+                    password = new ArraySegment<byte>(decrypted, PasswordLengthPrefixSize, declared).ToArray();
+                    return true;
+                }
+
+                if (declared >= nonceLength)
                 {
                     int passwordLength = declared - nonceLength;
-                    if (FixedTimeEquals(decrypted, 4 + passwordLength, nonce))
+                    if (UASecurity.FixedTimeEquals(decrypted, PasswordLengthPrefixSize + passwordLength, nonce))
                     {
-                        password = Slice(decrypted, 4, passwordLength);
+                        password = new ArraySegment<byte>(decrypted, PasswordLengthPrefixSize, passwordLength).ToArray();
                         return true;
                     }
                 }
 
                 if (declared <= available - nonceLength &&
-                    FixedTimeEquals(decrypted, 4 + declared, nonce))
+                    UASecurity.FixedTimeEquals(decrypted, PasswordLengthPrefixSize + declared, nonce))
                 {
-                    password = Slice(decrypted, 4, declared);
+                    password = new ArraySegment<byte>(decrypted, PasswordLengthPrefixSize, declared).ToArray();
                     return true;
                 }
 
                 return false;
-            }
-
-            private static bool FixedTimeEquals(byte[] source, int offset, byte[] expected)
-            {
-                if (expected == null || expected.Length == 0) { return true; }
-                if (source == null || offset < 0 || offset + expected.Length > source.Length) { return false; }
-
-                int diff = 0;
-                for (int i = 0; i < expected.Length; i++)
-                {
-                    diff |= source[offset + i] ^ expected[i];
-                }
-
-                return diff == 0;
-            }
-
-            private static byte[] Slice(byte[] source, int offset, int length)
-            {
-                var result = new byte[length];
-                Array.Copy(source, offset, result, 0, length);
-                return result;
             }
 
             protected int DispatchMessage_ActivateSessionRequest(SLChannel config, RequestHeader reqHeader, MemoryBuffer recvBuf, uint messageSize)
@@ -937,20 +924,7 @@ namespace LibUA
                     if (!recvBuf.DecodeUAString(out string policyId)) { return ErrorParseFail; }
                     if (!recvBuf.DecodeUAByteString(out certificateData)) { return ErrorParseFail; }
 
-                    try
-                    {
-#pragma warning disable SYSLIB0057 // X509CertificateLoader unavailable on net462 target
-                        using (var userCertificate = new X509Certificate2(certificateData))
-                        {
-#pragma warning restore SYSLIB0057
-                            if (!UASecurity.VerifyCertificate(userCertificate))
-                            {
-                                UAStatusCode = (uint)StatusCode.BadCertificateInvalid;
-                                return ErrorInternal;
-                            }
-                        }
-                    }
-                    catch
+                    if (!UASecurity.TryVerifyCertificate(certificateData))
                     {
                         UAStatusCode = (uint)StatusCode.BadCertificateInvalid;
                         return ErrorInternal;
@@ -999,9 +973,8 @@ namespace LibUA
                         return ErrorInternal;
                     }
 
-                    var certificate = new X509Certificate2(certificateData);
-                    if (!UASecurity.VerifySigned(new ArraySegment<byte>(challenge),
-                            userTokenSignature, certificate, userTokenAlgorithm))
+                    if (!UASecurity.TryVerifySigned(new ArraySegment<byte>(challenge),
+                            userTokenSignature, certificateData, userTokenAlgorithm))
                     {
                         UAStatusCode = (uint)StatusCode.BadUserSignatureInvalid;
                         return ErrorInternal;

@@ -7,6 +7,10 @@ namespace LibUA
 {
     public static class MemoryBufferExtensions
     {
+        // Strings and uint arrays carry a four-byte prefix or element
+        private const uint MinStringElementSize = 4;
+        private const uint MinUInt32ElementSize = 4;
+
         private const uint InvalidU32 = 0xFFFFFFFFu;
 
         private static byte DoubleToByte(double v)
@@ -212,7 +216,7 @@ namespace LibUA
             }
             else
             {
-                if (arrayLength > (uint)(mem.Capacity - mem.Position)) { return false; }
+                if (arrayLength > (uint)(mem.Capacity - mem.Position) / MinUInt32ElementSize) { return false; }
 
                 ArrayDimensions = new uint[arrayLength];
 
@@ -293,7 +297,7 @@ namespace LibUA
             }
             else
             {
-                if (arrayLength > (uint)(mem.Capacity - mem.Position)) { return false; }
+                if (arrayLength > (uint)(mem.Capacity - mem.Position) / MinUInt32ElementSize) { return false; }
 
                 ArrayDimensions = new uint[arrayLength];
 
@@ -1664,7 +1668,7 @@ namespace LibUA
             if (!mem.Decode(out int valueRank)) { return false; }
 
             if (!mem.Decode(out uint arrayLength)) { return false; }
-            if (arrayLength != uint.MaxValue && arrayLength > (uint)(mem.Capacity - mem.Position)) { return false; }
+            if (arrayLength != uint.MaxValue && arrayLength > (uint)(mem.Capacity - mem.Position) / MinUInt32ElementSize) { return false; }
             uint[] arrayDimensions = arrayLength == uint.MaxValue ? null : new uint[arrayLength];
             if (arrayDimensions != null)
             {
@@ -2006,9 +2010,9 @@ namespace LibUA
                 return true;
             }
 
-            // Counted elements need at least one byte each; reject a count
-            // that cannot fit before allocating the table
-            if (Length > (uint)(mem.Capacity - mem.Position))
+            // Every string carries a four-byte length prefix; reject a
+            // count that cannot fit before allocating the table
+            if (Length > (uint)(mem.Capacity - mem.Position) / MinStringElementSize)
             {
                 return false;
             }
