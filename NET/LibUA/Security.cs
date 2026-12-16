@@ -912,17 +912,13 @@ namespace LibUA
             password = null;
             if (decrypted == null || decrypted.Length < UserNameTokenLengthPrefixSize) { return false; }
 
+            // Encrypted tokens must bind to this session's issued nonce
+            if (nonce == null || nonce.Length == 0) { return false; }
+
             int declared = BitConverter.ToInt32(decrypted, 0);
-            int nonceLength = nonce?.Length ?? 0;
+            int nonceLength = nonce.Length;
             int available = decrypted.Length - UserNameTokenLengthPrefixSize;
             if (declared < 0 || declared > available) { return false; }
-
-            // Without an issued nonce the token carries the password only
-            if (nonceLength == 0)
-            {
-                password = new ArraySegment<byte>(decrypted, UserNameTokenLengthPrefixSize, declared).ToArray();
-                return true;
-            }
 
             // LibUA clients include the nonce in the declared length
             if (declared >= nonceLength)

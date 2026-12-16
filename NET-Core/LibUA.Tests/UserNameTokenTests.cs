@@ -98,15 +98,18 @@ namespace LibUA.Tests
             Assert.Equal(password, extracted);
         }
 
-        [Fact]
-        public void NoIssuedNonce_ExtractsPasswordOnly()
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void MissingIssuedNonce_IsRejected(bool nullNonce)
         {
             var password = new byte[] { 0x41, 0x42, 0x43 };
             var decrypted = BuildToken(password, Array.Empty<byte>(), includeNonceInLength: false,
                 trailingPaddingSize: 0);
+            var nonce = nullNonce ? null : Array.Empty<byte>();
 
-            Assert.True(TryDecode(decrypted, Array.Empty<byte>(), out var extracted));
-            Assert.Equal(password, extracted);
+            Assert.False(TryDecode(decrypted, nonce, out var extracted));
+            Assert.Null(extracted);
         }
 
         [Theory]
