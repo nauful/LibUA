@@ -800,50 +800,6 @@ namespace LibUA
                 return succeeded;
             }
 
-            private const int PasswordLengthPrefixSize = 4;
-
-            // Decrypted user-name token layout:
-            //   [length prefix][password][server nonce][padding]
-            // LibUA clients count the nonce in the length; Part 4 does not.
-            // Both are accepted, but the nonce must match this session or a
-            // captured blob can be replayed forever.
-            private static bool TryExtractPassword(byte[] decrypted, byte[] nonce, out byte[] password)
-            {
-                password = null;
-                if (decrypted == null || decrypted.Length < PasswordLengthPrefixSize) { return false; }
-
-                int declared = BitConverter.ToInt32(decrypted, 0);
-                int nonceLength = nonce?.Length ?? 0;
-                int available = decrypted.Length - PasswordLengthPrefixSize;
-                if (declared < 0 || declared > available) { return false; }
-
-                // Without an issued nonce the token carries the password only
-                if (nonceLength == 0)
-                {
-                    password = new ArraySegment<byte>(decrypted, PasswordLengthPrefixSize, declared).ToArray();
-                    return true;
-                }
-
-                if (declared >= nonceLength)
-                {
-                    int passwordLength = declared - nonceLength;
-                    if (UASecurity.FixedTimeEquals(decrypted, PasswordLengthPrefixSize + passwordLength, nonce))
-                    {
-                        password = new ArraySegment<byte>(decrypted, PasswordLengthPrefixSize, passwordLength).ToArray();
-                        return true;
-                    }
-                }
-
-                if (declared <= available - nonceLength &&
-                    UASecurity.FixedTimeEquals(decrypted, PasswordLengthPrefixSize + declared, nonce))
-                {
-                    password = new ArraySegment<byte>(decrypted, PasswordLengthPrefixSize, declared).ToArray();
-                    return true;
-                }
-
-                return false;
-            }
-
             protected int DispatchMessage_ActivateSessionRequest(SLChannel config, RequestHeader reqHeader, MemoryBuffer recvBuf, uint messageSize)
             {
                 // Activation requires the token handed out by CreateSession.
@@ -931,8 +887,13 @@ namespace LibUA
                             app.ApplicationCertificate, app.ApplicationPrivateKey,
                             UASecurity.UseOaepForSecuritySigPolicyUri(algorithm));
 
-                        if (!TryExtractPassword(expectHash, config.SessionIssuedNonce, out byte[] decodedPassword) ||
-                            !app.SessionValidateClientUser(config.Session, new UserIdentityUsernameToken(policyId, username, decodedPassword, algorithm)))
+                        if (!UASecurity.TryDecodeUserNamePassword(expectHash, config.SessionIssuedNonce, out byte[] decodedPassword))
+                        {
+                            UAStatusCode = (uint)StatusCode.BadIdentityTokenInvalid;
+                            return ErrorInternal;
+                        }
+
+                        if (!app.SessionValidateClientUser(config.Session, new UserIdentityUsernameToken(policyId, username, decodedPassword, algorithm)))
                         {
                             UAStatusCode = (uint)StatusCode.BadSecurityChecksFailed;
                             return ErrorParseFail;

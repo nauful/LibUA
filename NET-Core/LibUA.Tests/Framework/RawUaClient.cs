@@ -23,6 +23,8 @@ namespace LibUA.Tests
         public uint ChannelId { get; private set; }
         public uint TokenId { get; private set; }
         public NodeId AuthToken { get; private set; }
+        public byte[] ServerNonce { get; private set; } = Array.Empty<byte>();
+        public byte[] ServerCertificate { get; private set; } = Array.Empty<byte>();
 
         public RawUaClient(int port)
         {
@@ -72,7 +74,7 @@ namespace LibUA.Tests
             Assert.NotNull(response);
             Assert.Equal((uint)MessageType.Open, ReadMessageType(response!));
 
-            using var body = new MemoryBuffer(response!);
+            var body = new MemoryBuffer(response!);
             body.Position = 8;
             body.Decode(out uint channelId);
             body.DecodeUAString(out string _);
@@ -119,7 +121,7 @@ namespace LibUA.Tests
             Assert.True(ReadMessageType(response!) == (uint)MessageType.Message,
                 $"CreateSession type {ReadMessageType(response!):X} status {ReadStatusCode(response!):X}");
 
-            using var body = new MemoryBuffer(response!);
+            var body = new MemoryBuffer(response!);
             body.Position = 8;
             body.Decode(out uint _);
             body.Decode(out uint _);
@@ -129,8 +131,13 @@ namespace LibUA.Tests
             body.Decode(out ResponseHeader _);
             body.Decode(out NodeId _);
             body.Decode(out NodeId authToken);
+            body.Decode(out double _);
+            body.DecodeUAByteString(out byte[] serverNonce);
+            body.DecodeUAByteString(out byte[] serverCertificate);
 
             AuthToken = authToken;
+            ServerNonce = serverNonce ?? Array.Empty<byte>();
+            ServerCertificate = serverCertificate ?? Array.Empty<byte>();
         }
 
         public byte[] ActivateSession(X509Certificate2 identityCertificate, bool includeSignature)
@@ -168,6 +175,38 @@ namespace LibUA.Tests
                 frame.Buffer.EncodeUAByteString(null);
             }
 
+            Send(frame);
+            return ReceiveFrame() ?? Array.Empty<byte>();
+        }
+
+        public byte[] ActivateUsername(string username, byte[] passwordCiphertext, string algorithm)
+        {
+            var frame = new FrameBuilder();
+            frame.EncodeServiceHeader(MessageType.Message, ChannelId, TokenId,
+                NextSequence(), NextRequest(), (uint)RequestCode.ActivateSessionRequest);
+            frame.Buffer.Encode(NewRequestHeader(AuthToken));
+
+            frame.Buffer.EncodeUAString((string)null);
+            frame.Buffer.EncodeUAByteString(null);
+            frame.Buffer.Encode((UInt32)0xFFFFFFFFu);
+            frame.Buffer.Encode((UInt32)0xFFFFFFFFu);
+
+            frame.Buffer.Encode(new NodeId(UAConst.UserNameIdentityToken_Encoding_DefaultBinary));
+            frame.Buffer.Encode((byte)1);
+            int sizePosition = frame.Buffer.Position;
+            frame.Buffer.Encode((UInt32)0);
+            int tokenStart = frame.Buffer.Position;
+            frame.Buffer.EncodeUAString("0");
+            frame.Buffer.EncodeUAString(username);
+            frame.Buffer.EncodeUAByteString(passwordCiphertext);
+            frame.Buffer.EncodeUAString(algorithm);
+            int tokenEnd = frame.Buffer.Position;
+            frame.Buffer.Position = sizePosition;
+            frame.Buffer.Encode((uint)(tokenEnd - tokenStart));
+            frame.Buffer.Position = tokenEnd;
+
+            frame.Buffer.EncodeUAString((string)null);
+            frame.Buffer.EncodeUAByteString(null);
             Send(frame);
             return ReceiveFrame() ?? Array.Empty<byte>();
         }

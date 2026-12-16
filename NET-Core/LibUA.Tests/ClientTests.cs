@@ -177,6 +177,55 @@ namespace LibUA.Tests
         }
 
         [Fact]
+        public void TestActivateSession_Username_OnSecure()
+        {
+            var client = new TestClient(TestServerFixture.HostName, TestServerFixture.PortNumber, 100);
+            var localeIDs = new[] { "en" };
+            try
+            {
+                client.Connect();
+                client.OpenSecureChannel(MessageSecurityMode.None, SecurityPolicy.None, null);
+                client.FindServers(out ApplicationDescription[] _, localeIDs);
+                client.GetEndpoints(out EndpointDescription[] endpointDescs, localeIDs);
+                client.Disconnect();
+
+                var messageSecurityMode = MessageSecurityMode.SignAndEncrypt;
+                var securityPolicy = SecurityPolicy.Basic256Sha256;
+                var endpointDesc = endpointDescs.First(e =>
+                    e.SecurityMode == messageSecurityMode &&
+                    e.SecurityPolicyUri == Types.SLSecurityPolicyUris[(int)securityPolicy]);
+                byte[] serverCert = endpointDesc.ServerCertificate;
+                string policyId = endpointDesc.UserIdentityTokens.First(e => e.TokenType == UserTokenType.UserName).PolicyId;
+
+                var appDesc = new ApplicationDescription(
+                    "urn:DemoApplication", "http://quantensystems.com/",
+                    new LocalizedText("en-US", "QuantenSystems demo server"), ApplicationType.Client,
+                    null, null, null);
+
+                var username = "plc-user";
+                var password = "123"u8.ToArray();
+                serverFixture.SessionValidateClientUserHandler = (_, userToken) =>
+                    userToken is UserIdentityUsernameToken userNameToken
+                    && userNameToken.Username == username
+                    && userNameToken.PasswordHash.SequenceEqual(password);
+
+                client.Connect();
+                client.OpenSecureChannel(messageSecurityMode, securityPolicy, serverCert);
+                client.CreateSession(appDesc, "urn:DemoApplication", 120);
+
+                var result = client.ActivateSession(
+                    new UserIdentityUsernameToken(policyId, username, password, Types.SignatureAlgorithmRsaOaep),
+                    localeIDs);
+                Assert.Equal(StatusCode.Good, result);
+            }
+            finally
+            {
+                client?.Disconnect();
+                client?.Dispose();
+            }
+        }
+
+        [Fact]
         public void TestActivateSession_Certificate_OnInsecure()
         {
             var client = new TestClient(TestServerFixture.HostName, TestServerFixture.PortNumber, 100);

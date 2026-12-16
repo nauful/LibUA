@@ -980,6 +980,52 @@ namespace LibUA
             return diff == 0;
         }
 
+        private const int UserNameTokenLengthPrefixSize = 4;
+
+        // Decrypted user-name token layout:
+        //   [length prefix][password][server nonce][padding]
+        // LibUA clients count the nonce in the length; Part 4 does not.
+        // Both are accepted, but the nonce must match this session or a
+        // captured blob can be replayed forever.
+        internal static bool TryDecodeUserNamePassword(byte[] decrypted, byte[] nonce, out byte[] password)
+        {
+            password = null;
+            if (decrypted == null || decrypted.Length < UserNameTokenLengthPrefixSize) { return false; }
+
+            int declared = BitConverter.ToInt32(decrypted, 0);
+            int nonceLength = nonce?.Length ?? 0;
+            int available = decrypted.Length - UserNameTokenLengthPrefixSize;
+            if (declared < 0 || declared > available) { return false; }
+
+            // Without an issued nonce the token carries the password only
+            if (nonceLength == 0)
+            {
+                password = new ArraySegment<byte>(decrypted, UserNameTokenLengthPrefixSize, declared).ToArray();
+                return true;
+            }
+
+            // LibUA clients include the nonce in the declared length
+            if (declared >= nonceLength)
+            {
+                int passwordLength = declared - nonceLength;
+                if (FixedTimeEquals(decrypted, UserNameTokenLengthPrefixSize + passwordLength, nonce))
+                {
+                    password = new ArraySegment<byte>(decrypted, UserNameTokenLengthPrefixSize, passwordLength).ToArray();
+                    return true;
+                }
+            }
+
+            // Part 4 declares only the password length
+            if (declared <= available - nonceLength &&
+                FixedTimeEquals(decrypted, UserNameTokenLengthPrefixSize + declared, nonce))
+            {
+                password = new ArraySegment<byte>(decrypted, UserNameTokenLengthPrefixSize, declared).ToArray();
+                return true;
+            }
+
+            return false;
+        }
+
         public static byte[] PSHA(byte[] secret, byte[] seed, int length, SecurityPolicy policy)
         {
             var hmac = HMACForSecurityPolicy(secret, policy);
