@@ -73,9 +73,9 @@ namespace TestClient
                     File.WriteAllBytes("ClientCert.der", clientCertificate);
                     File.WriteAllText("ClientKey.pem", UASecurity.ExportRSAPrivateKey(clientCertPrivateParams));
 
-                    appPrivateKey = RSA.Create();
-                    appPrivateKey.KeySize = 2048;
-                    appPrivateKey.ImportParameters(clientCertPrivateParams);
+                    clientPrivateKey = RSA.Create();
+                    clientPrivateKey.KeySize = 2048;
+                    clientPrivateKey.ImportParameters(clientCertPrivateParams);
                 }
             }
 
