@@ -853,6 +853,7 @@ namespace LibUA
                 }
 
                 byte[] certificateData = null;
+                string x509PolicyId = null;
                 if (userIdentityTokenTypeId.NumericIdentifier == (uint)UserIdentityTokenType.Anonymous)
                 {
                     if (!recvBuf.Decode(out uint _)) { return ErrorParseFail; }
@@ -912,11 +913,7 @@ namespace LibUA
                         return ErrorInternal;
                     }
 
-                    if (!app.SessionValidateClientUser(config.Session, new UserIdentityX509IdentityToken(policyId, certificateData)))
-                    {
-                        UAStatusCode = (uint)StatusCode.BadSecurityChecksFailed;
-                        return ErrorParseFail;
-                    }
+                    x509PolicyId = policyId;
                 }
                 else
                 {
@@ -961,6 +958,14 @@ namespace LibUA
                         UAStatusCode = (uint)StatusCode.BadUserSignatureInvalid;
                         return ErrorInternal;
                     }
+                }
+
+                // Validate application identity only after proof of possession
+                if (certificateData != null &&
+                    !app.SessionValidateClientUser(config.Session, new UserIdentityX509IdentityToken(x509PolicyId, certificateData)))
+                {
+                    UAStatusCode = (uint)StatusCode.BadSecurityChecksFailed;
+                    return ErrorParseFail;
                 }
 
                 using var respBuf = new MemoryBuffer(maximumMessageSize);

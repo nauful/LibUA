@@ -15,6 +15,7 @@ namespace LibUA.Tests
     {
         private const int ReceiveTimeoutMs = 15000;
         private const uint RequestedLifetime = 600000;
+        private const int FrameBufferSize = 4096;
 
         private readonly Socket socket;
         private uint sequenceNumber = 1;
@@ -140,7 +141,7 @@ namespace LibUA.Tests
             ServerCertificate = serverCertificate ?? Array.Empty<byte>();
         }
 
-        public byte[] ActivateSession(X509Certificate2 identityCertificate, bool includeSignature)
+        public byte[] ActivateSession(X509Certificate2 identityCertificate, string? signatureAlgorithm, byte[]? signature)
         {
             var frame = new FrameBuilder();
             frame.EncodeServiceHeader(MessageType.Message, ChannelId, TokenId,
@@ -164,16 +165,8 @@ namespace LibUA.Tests
             frame.Buffer.Encode((uint)(tokenEnd - tokenStart));
             frame.Buffer.Position = tokenEnd;
 
-            if (includeSignature)
-            {
-                frame.Buffer.EncodeUAString(Types.SignatureAlgorithmSha256);
-                frame.Buffer.EncodeUAByteString(new byte[256]);
-            }
-            else
-            {
-                frame.Buffer.EncodeUAString((string)null);
-                frame.Buffer.EncodeUAByteString(null);
-            }
+            frame.Buffer.EncodeUAString(signatureAlgorithm);
+            frame.Buffer.EncodeUAByteString(signature);
 
             Send(frame);
             return ReceiveFrame() ?? Array.Empty<byte>();
@@ -325,7 +318,7 @@ namespace LibUA.Tests
 
         private sealed class FrameBuilder
         {
-            public MemoryBuffer Buffer { get; } = new(1024);
+            public MemoryBuffer Buffer { get; } = new(FrameBufferSize);
 
             public void EncodeMessageHeader(MessageType type)
             {
